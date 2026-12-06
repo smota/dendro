@@ -1,6 +1,6 @@
 # Audited native boundary and frozen evidence require identical bytes on checkout.
 /crates/dendro-windows-private-io/src/ffi.rs text eol=lf
-/.agentflow/oracles/v080/** text eol=lf
+/tests/oracles/v080/** text eol=lf
 # Native CI executes repository scripts directly.
 /scripts/*.sh text eol=lf
 /scripts/*.py text eol=lf

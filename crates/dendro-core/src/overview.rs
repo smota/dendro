@@ -1361,9 +1361,9 @@ mod tests {
     #[test]
     fn test_all_22_reference_cases() {
         let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.agentflow/oracles/issue101/cases.json");
+            .join("../../tests/oracles/issue101/cases.json");
         let content = fs::read_to_string(&manifest_path)
-            .expect("must read .agentflow/oracles/issue101/cases.json");
+            .expect("must read tests/oracles/issue101/cases.json");
         let v: Value = serde_json::from_str(&content).expect("valid JSON");
 
         let default_scope = &v["scope"];

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const proofPath = /^(?:crates\/dendro-core\/src\/(?:storage[^/]*|migration[^/]*)(?:\/.*)?|crates\/dendro-core\/src\/platform_v1\/.*|crates\/(?:dendro-windows-private-io|dendro-platform-policy)\/.*|crates\/dendro-core\/tests\/(?:[^/]*migration[^/]*|native_foundation_acceptance[^/]*)|scripts\/historical_migration_proof\.py|scripts\/fixtures\/.*|scripts\/foundation-ci-[^/]*|scripts\/ci-scope\.mjs|\.github\/workflows\/foundation\.yml|\.agentflow\/oracles\/.*)$/
+const proofPath = /^(?:crates\/dendro-core\/src\/(?:storage[^/]*|migration[^/]*)(?:\/.*)?|crates\/dendro-core\/src\/platform_v1\/.*|crates\/(?:dendro-windows-private-io|dendro-platform-policy)\/.*|crates\/dendro-core\/tests\/(?:[^/]*migration[^/]*|native_foundation_acceptance[^/]*)|scripts\/historical_migration_proof\.py|scripts\/fixtures\/.*|scripts\/foundation-ci-[^/]*|scripts\/ci-scope\.mjs|\.github\/workflows\/foundation\.yml|tests\/oracles\/.*)$/
 
 function changedDatabasePackage(diff = '') {
   // -U1 keeps the package name as context for version-only lockfile bumps.

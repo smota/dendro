@@ -3,7 +3,7 @@
 These tests exercise persisted synthetic native table rows through the public
 overview loader, live-query API and matching CLI. They never inject derived
 overview incidents or derive expected numbers from production functions. Frozen
-`.agentflow/oracles/issue101/**` files remain unchanged.
+`tests/oracles/issue101/**` files remain unchanged.
 
 Author: delegated Codex test-engineering leaf `/root/issue101_oracle_author`,
 independent of dev.build/dev.qa/rev.review. This is not a persistent seat identity

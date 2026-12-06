@@ -71,7 +71,7 @@ def main():
 
     result = {"schema": "dendro.historical-migration-proof/v1", "passed": False, "historical_commit": PIN, "historical_release_artifact": False, "execution_environment": "WSL" if "microsoft" in os.uname().release.lower() else "native-linux", "native_hosted_linux_acceptance": False}
     try:
-        frozen = repo / ".agentflow/oracles/v080/T04/frozen.json"
+        frozen = repo / "tests/oracles/v080/T04/frozen.json"
         assert canonical_sha(frozen) == ORACLE, "frozen oracle canonical committed content changed"
         old, current = scratch / "historical-source", scratch / "current-source"
         result["cargo_target_dirs"] = {key: str(path) for key, path in targets.items()}
@@ -80,10 +80,11 @@ def main():
         archive("HEAD", current)
         # Candidate files may be uncommitted. Overlay only regular Rust source,
         # manifests, lock and frozen oracle files; never owner state or links.
-        for directory in ("crates", ".agentflow/oracles/v080/T04"):
+        for directory in ("crates", "tests/oracles/v080/T04"):
             snapshot_directory = current / directory
             assert snapshot_directory.resolve().is_relative_to(scratch)
-            shutil.rmtree(snapshot_directory)
+            if snapshot_directory.exists():
+                shutil.rmtree(snapshot_directory)
             for path in (repo / directory).rglob("*"):
                 if path.is_symlink():
                     raise RuntimeError(f"proof snapshot refuses source links: {path}")
@@ -106,7 +107,7 @@ def main():
         harness_snapshot.mkdir()
         for source in ("historical_openers.rs", "migration_proof_driver.rs"):
             shutil.copyfile(repo / "scripts/fixtures" / source, harness_snapshot / source)
-        result["frozen_fixture_files"] = {str(p.relative_to(repo)): sha(p) for p in (repo / ".agentflow/oracles/v080/T04").glob("schema3-*") if p.is_file()}
+        result["frozen_fixture_files"] = {str(p.relative_to(repo)): sha(p) for p in (repo / "tests/oracles/v080/T04").glob("schema3-*") if p.is_file()}
         result["toolchain"] = run("rustc", ["rustc", "-Vv"]).stdout
         build_flags = ["--locked"] + (["--offline"] if args.offline else [])
         run("historical-cli-build", ["cargo", "build", *build_flags, "-p", "dendro-cli"], old, target_kind="historical")
@@ -125,7 +126,7 @@ def main():
         probe, driver = scratch / "historical_openers", scratch / "migration_proof_driver"
         result["historical_probe_sha256"] = sha(probe)
         result["candidate_driver_sha256"] = sha(driver)
-        sql = current / ".agentflow/oracles/v080/T04/schema3-fixture.sql"
+        sql = current / "tests/oracles/v080/T04/schema3-fixture.sql"
         fixture = json.loads(run("fixture-migration-rollback", [driver, scratch / "oracle-fixture", sql], runtime=True).stdout)
         result["oracle_fixture"] = fixture
         # The actual old CLI creates schema3 using a deterministic synthetic log.

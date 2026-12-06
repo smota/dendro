@@ -115,7 +115,7 @@ export function changedPaths(packageRoot = process.cwd()) {
 }
 
 export function resolveOwnershipCheck({ seat, paths = [], manifest, env = process.env } = {}) {
-  const resolvedSeat = seat || env.AGENTFLOW_SEAT || seatFromSession(env.OPENRIG_SESSION_NAME)
+  const resolvedSeat = seat || env.OPENRIG_NODE_ID || seatFromSession(env.OPENRIG_SESSION_NAME)
   if (!paths.length) return { ok: true, errors: [], seat: resolvedSeat, paths }
   if (!resolvedSeat) {
     return {
@@ -213,8 +213,6 @@ export function isAgentCommit({ authorName = '', authorEmail = '', message = '' 
   return false
 }
 
-export { computeOracleDigest } from '../lib/verification/workspace.mjs'
-
 export function checkBranchCommits({ packageRoot = process.cwd(), manifest } = {}) {
   const git = (args) => {
     try {
@@ -299,7 +297,7 @@ function main(argv) {
 
   const seatFlag = flag(argv, '--seat')
   const pathsFlag = flag(argv, '--paths')
-  const envSeat = process.env.AGENTFLOW_SEAT || seatFromSession(process.env.OPENRIG_SESSION_NAME)
+  const envSeat = process.env.OPENRIG_NODE_ID || seatFromSession(process.env.OPENRIG_SESSION_NAME)
   const activeSeat = seatFlag || envSeat
 
   let pathCheckErrors = []

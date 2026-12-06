@@ -19,7 +19,7 @@
   "rules": [
     {
       "id": "pm-write-guard",
-      "description": "PM seats write only product/goal/backlog and AgentFlow records.",
+      "description": "PM seats write product, goal, and backlog records.",
       "seats": [
         "pm.manager",
         "pm.analyst",
@@ -30,7 +30,8 @@
         "pm."
       ],
       "allow": [
-        ".agentflow/**",
+        "docs/PRODUCT.md",
+        "docs/product-records/**",
         "goals/**",
         "docs/BACKLOG.md"
       ],
@@ -80,7 +81,6 @@
       "deny": [
         "tests/oracles/**",
         "tests/**/oracles/**",
-        ".agentflow/oracles/**",
         "crates/**/tests/oracles/**"
       ],
       "defaultDeny": false
@@ -96,7 +96,7 @@
         "crates/**/tests/**",
         "site/*.test.cjs",
         "site/fixtures/**",
-        ".agentflow/oracles/**",
+        "tests/oracles/**",
         "lib/__tests__/**",
         "scripts/__tests__/**",
         "guidance/**"
@@ -135,9 +135,9 @@
       "deny": [
         "manifests/path-ownership.json",
         "scripts/validate-path-ownership.mjs",
-        "sdlc.config.json",
-        "agent-workflow.config.json",
-        ".github/CODEOWNERS"
+        ".github/CODEOWNERS",
+        "AGENTS.md",
+        ".infinitary/verify.json"
       ],
       "defaultDeny": false
     }

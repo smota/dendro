@@ -79,11 +79,10 @@ cargo fmt --check
 
 ---
 
-## 5. Autonomous Governance & SDLC Protocols
+## 5. Delivery and review
 
-This repository is governed under the **AgentFlow SDLC** in **autonomous** posture:
 * **Branch Protection:** Never commit directly to `main`. All implementation occurs in dedicated worktrees under `.worktrees/<feature-name>`.
-* **Strict Four-Eyes Gate:** Builders never approve their own pull requests (`allowsSelfReview: false`). Independent review seats in `rev.review` audit the final candidate commit SHA before merge.
+* **Strict Four-Eyes Gate:** An independent reviewer checks the final candidate commit before merge.
 
 ## Handoff wait precision (local v0.2.0 candidate, #34)
 

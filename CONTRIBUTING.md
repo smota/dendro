@@ -120,7 +120,7 @@ Dendro enforces a governed 3-branch promotion topology:
 2. **Release Candidate Cut (`development -> rc/vX.Y.Z`):**
    - When preparing a release, cut `rc/vX.Y.Z` from `development`, bump the version in `Cargo.toml`, and author `docs/RELEASE_NOTES_vX.Y.Z.md`.
 3. **Production Promotion (`rc/vX.Y.Z -> main`):**
-   - Open the release promotion pull request from `rc/vX.Y.Z` (or `hotfix/*` for urgent security patches) into `main`. Direct feature pull requests to `main` are rejected by `.github/workflows/agentflow-governance.yml`.
+   - Open the release promotion pull request from `rc/vX.Y.Z` (or `hotfix/*` for urgent security patches) into `main`. Direct feature pull requests to `main` are rejected by `.github/workflows/governance.yml`.
    - Merging to `main` triggers `.github/workflows/release.yml`, which tags `vX.Y.Z`, publishes the GitHub Release, publishes crates to `crates.io` in topological order, and syncs `main` back into `development`.
 
 ---

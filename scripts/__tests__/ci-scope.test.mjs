@@ -34,7 +34,7 @@ test('each foundation proof path requires full proof', () => {
     'crates/dendro-platform-policy/src/lib.rs', 'crates/dendro-core/tests/test_migration.rs',
     'crates/dendro-core/tests/native_foundation_acceptance.rs', 'scripts/historical_migration_proof.py',
     'scripts/fixtures/test.rs', 'scripts/foundation-ci-verify.sh', 'scripts/ci-scope.mjs',
-    '.github/workflows/foundation.yml', '.agentflow/oracles/v080/frozen.json',
+    '.github/workflows/foundation.yml', 'tests/oracles/v080/frozen.json',
   ]) assert.equal(scope({ paths: [path] }), 'full', path)
 })
 
