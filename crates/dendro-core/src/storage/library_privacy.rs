@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+#[derive(Clone)]
 pub(crate) struct PrivateLibraryRuntime(Arc<Runtime>);
 struct Runtime {
     database: PathBuf,
@@ -39,14 +40,8 @@ impl Drop for ScratchDirectory {
 
 fn remove_scratch(root: PrivateRoot) -> Result<()> {
     root.check_anchor()?;
-    // Never recursively traverse a scratch tree. Unknown directories, links,
-    // or replaced anchors fail closed; only admitted library files are removed.
-    for entry in std::fs::read_dir(root.path())? {
-        let entry = entry?;
-        p::verify_library_leaf(&root, &child(&entry.file_name())?)?;
-        std::fs::remove_file(entry.path())?;
-    }
-    root.check_anchor()?;
+    // DuckDB removes its spill files on close. Unexpected nonempty contents
+    // are preserved: remove_dir is nonrecursive and refuses a nonempty root.
     let path = root.path().to_owned();
     // Windows pins deny directory deletion until all held handles close.
     drop(root);
@@ -65,6 +60,100 @@ impl Deref for PrivateLibraryConnection {
     fn deref(&self) -> &Connection {
         &self.connection
     }
+}
+
+/// A checked connection view. Cloning retains both runtime and selected-file custody.
+/// Raw DuckDB connections cannot escape this public boundary.
+///
+/// ```compile_fail
+/// fn escape(store: &dendro_core::AnalyticsStore) -> anyhow::Result<duckdb::Connection> {
+///     store.with_private_connection(|conn| Ok(duckdb::Connection::try_clone(conn)?))
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn raw(store: &dendro_core::AnalyticsStore) -> anyhow::Result<()> {
+///     store.with_private_connection(|conn| {
+///         let _: &duckdb::Connection = conn;
+///         Ok(())
+///     })
+/// }
+/// ```
+pub struct PrivateConnection<'a> {
+    connection: &'a Connection,
+    runtime: &'a PrivateLibraryRuntime,
+    custody: Option<&'a Arc<p::ResolvedSelection>>,
+}
+
+impl PrivateConnection<'_> {
+    pub fn execute_batch(&self, sql: &str) -> duckdb::Result<()> {
+        self.connection.execute_batch(sql)
+    }
+
+    pub fn execute<P: duckdb::Params>(&self, sql: &str, params: P) -> duckdb::Result<usize> {
+        self.connection.execute(sql, params)
+    }
+
+    pub fn query_row<T, P: duckdb::Params, F>(
+        &self,
+        sql: &str,
+        params: P,
+        f: F,
+    ) -> duckdb::Result<T>
+    where
+        F: FnOnce(&duckdb::Row<'_>) -> duckdb::Result<T>,
+    {
+        self.connection.query_row(sql, params, f)
+    }
+
+    pub fn prepare(&self, sql: &str) -> duckdb::Result<duckdb::Statement<'_>> {
+        self.connection.prepare(sql)
+    }
+
+    pub fn try_clone(&self) -> duckdb::Result<RetainedPrivateConnection> {
+        Ok(RetainedPrivateConnection {
+            connection: self.connection.try_clone()?,
+            runtime: self.runtime.clone(),
+            custody: self.custody.cloned(),
+        })
+    }
+}
+
+/// An owned clone. The engine connection closes before its runtime and custody.
+pub struct RetainedPrivateConnection {
+    connection: Connection,
+    runtime: PrivateLibraryRuntime,
+    custody: Option<Arc<p::ResolvedSelection>>,
+}
+
+impl RetainedPrivateConnection {
+    pub fn with_private_connection<T>(
+        &self,
+        operation: impl FnOnce(&PrivateConnection<'_>) -> Result<T>,
+    ) -> Result<T> {
+        with_connection(
+            &self.connection,
+            &self.runtime,
+            self.custody.as_ref(),
+            operation,
+        )
+    }
+}
+
+pub(crate) fn with_connection<T>(
+    connection: &Connection,
+    runtime: &PrivateLibraryRuntime,
+    custody: Option<&Arc<p::ResolvedSelection>>,
+    operation: impl FnOnce(&PrivateConnection<'_>) -> Result<T>,
+) -> Result<T> {
+    runtime.verify(connection)?;
+    let result = operation(&PrivateConnection {
+        connection,
+        runtime,
+        custody,
+    });
+    runtime.verify(connection)?;
+    result
 }
 static RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, Weak<Runtime>>>> = OnceLock::new();
 fn child(value: &std::ffi::OsStr) -> Result<p::ChildName> {
@@ -317,7 +406,7 @@ mod lifecycle_tests {
             let root = self.0.take().unwrap();
             let path = root.path().to_owned();
             drop(root);
-            std::fs::remove_dir_all(path).unwrap();
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 
@@ -327,14 +416,6 @@ mod lifecycle_tests {
         let database = fixture.path().join("data.duckdb");
         let runtime = PrivateLibraryRuntime::prepare(&database).unwrap();
         let scratch = runtime.0._root.path().to_owned();
-        // Simulate a private library file left behind after the engine closes.
-        drop(
-            runtime
-                .0
-                .spill
-                .create_file(&child(std::ffi::OsStr::new("leftover.tmp")).unwrap())
-                .unwrap(),
-        );
         let conn = runtime.open(false).unwrap();
         let conn = runtime.retain(conn);
         conn.execute_batch("CREATE TABLE durable AS SELECT 42 AS value")
@@ -357,6 +438,53 @@ mod lifecycle_tests {
         );
         drop(conn);
         assert!(!scratch.exists(), "read-only opens must also clean scratch");
+    }
+
+    #[test]
+    fn escaped_clone_retains_scratch_after_store_close() {
+        let fixture = Fixture::new();
+        let database = fixture.path().join("clone.duckdb");
+        drop(crate::AnalyticsStore::open_path(&database, "clone").unwrap());
+        let store = crate::AnalyticsStore::open_staged(&database).unwrap();
+        let (scratch, connection) = store
+            .with_private_connection(|conn| {
+                let spill: String =
+                    conn.query_row("SELECT current_setting('temp_directory')", [], |row| {
+                        row.get(0)
+                    })?;
+                Ok((
+                    PathBuf::from(spill).parent().unwrap().to_owned(),
+                    conn.try_clone()?,
+                ))
+            })
+            .unwrap();
+        drop(store);
+        assert!(scratch.is_dir(), "escaped live connection lost its runtime");
+        connection
+            .with_private_connection(|conn| {
+                conn.execute_batch("CREATE TEMP TABLE after_close AS SELECT 42 AS value")?;
+                assert_eq!(
+                    conn.query_row("SELECT value FROM after_close", [], |row| row
+                        .get::<_, i32>(0))?,
+                    42
+                );
+                Ok(())
+            })
+            .unwrap();
+        let next = connection
+            .with_private_connection(|conn| Ok(conn.try_clone()?))
+            .unwrap();
+        drop(connection);
+        assert!(
+            scratch.is_dir(),
+            "a clone of a clone still owns the runtime"
+        );
+        drop(next);
+        assert!(
+            !scratch.exists(),
+            "last cloned connection must release its runtime"
+        );
+        assert!(database.is_file());
     }
 
     #[test]
@@ -384,6 +512,26 @@ mod lifecycle_tests {
         drop(runtime);
         assert!(path.is_dir(), "cleanup must not traverse unknown entries");
         std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir(scratch).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_unexpected_private_files() {
+        let fixture = Fixture::new();
+        let runtime = PrivateLibraryRuntime::prepare(&fixture.path().join("data.duckdb")).unwrap();
+        let scratch = runtime.0._root.path().to_owned();
+        let spill = runtime.0.spill.path().to_owned();
+        drop(
+            runtime
+                .0
+                .spill
+                .create_file(&child(std::ffi::OsStr::new("unknown")).unwrap())
+                .unwrap(),
+        );
+        drop(runtime);
+        assert!(spill.join("unknown").is_file());
+        std::fs::remove_file(spill.join("unknown")).unwrap();
+        std::fs::remove_dir(spill).unwrap();
         std::fs::remove_dir(scratch).unwrap();
     }
 }

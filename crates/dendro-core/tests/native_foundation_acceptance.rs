@@ -211,7 +211,7 @@ fn guarded_reopen_does_not_spill_wal_replay_to_default_tmp() {
     fs::remove_dir_all(path).unwrap();
 }
 
-fn assert_actual_spill(conn: &duckdb::Connection) -> anyhow::Result<()> {
+fn assert_actual_spill(conn: &dendro_core::PrivateConnection<'_>) -> anyhow::Result<()> {
     let paths = conn
         .prepare("SELECT path FROM duckdb_temporary_files()")?
         .query_map([], |row| row.get::<_, String>(0))?

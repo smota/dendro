@@ -1,6 +1,8 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod library_privacy;
 #[cfg(any(windows, target_os = "linux"))]
+pub use library_privacy::{PrivateConnection, RetainedPrivateConnection};
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use library_privacy::{PrivateLibraryConnection, PrivateLibraryRuntime};
 
 #[cfg(test)]
@@ -240,16 +242,13 @@ impl AnalyticsStore {
     #[cfg(any(windows, target_os = "linux"))]
     pub fn with_private_connection<T>(
         &self,
-        operation: impl FnOnce(&Connection) -> Result<T>,
+        operation: impl FnOnce(&PrivateConnection<'_>) -> Result<T>,
     ) -> Result<T> {
         let runtime = self
             .runtime
             .as_ref()
             .ok_or_else(|| anyhow!("connection has no private library runtime"))?;
-        runtime.verify(&self.conn)?;
-        let result = operation(&self.conn);
-        runtime.verify(&self.conn)?;
-        result
+        library_privacy::with_connection(&self.conn, runtime, self._custody.as_ref(), operation)
     }
 
     pub(crate) fn connection(&self) -> &Connection {

@@ -88,6 +88,8 @@ uv run scripts/verify.py
 This runs the Rust checks with disposable fixture
 storage and a shared Cargo target. Use `uv run scripts/verify.py -- cargo ...`
 for focused checks so tests cannot accumulate fixture roots in the real home.
+Run the additional example, web, and policy checks listed in `CONTRIBUTING.md`
+before opening a pull request.
 
 
 <!-- BEGIN OpenRig MANAGED BLOCK: CULTURE-default.md -->

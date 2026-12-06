@@ -79,8 +79,10 @@ The default gate preserves the standard Rust check scope. Run the additional
 example, all-target lint, web, and policy checks below before opening a PR.
 You can wrap any individual check with `uv run scripts/verify.py --`.
 
-Normal database closes remove their private `dendro-library-*` spill and
-extension directories. Forced termination, a shutdown deadline, or a process
+Normal database closes remove their empty private `dendro-library-*` spill and
+extension directories. Unexpected nonempty contents are preserved. Private
+connection clones retain the runtime and selected-file custody until they close.
+Forced termination, a shutdown deadline, or a process
 abort can leave a runtime directory behind. Dendro does not automatically
 delete old roots, because another process can still own them.
 

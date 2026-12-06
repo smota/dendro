@@ -20,11 +20,12 @@ CHECKS = [
 
 def executable(name):
     path = shutil.which(name)
-    if path and "shims" in Path(path).parts:
-        mise = shutil.which("mise")
-        if mise:
-            resolved = subprocess.run([mise, "which", name], cwd=ROOT, check=True,
-                                      capture_output=True, text=True)
+    # Resolve before replacing HOME, including /usr/local/bin symlinks to mise shims.
+    mise = shutil.which("mise")
+    if path and mise and not Path(name).is_absolute():
+        resolved = subprocess.run([mise, "which", name], cwd=ROOT,
+                                  capture_output=True, text=True)
+        if resolved.returncode == 0:
             return resolved.stdout.strip()
     return path or name
 
@@ -54,6 +55,16 @@ def main(args):
     # remove an existing home, target, or a fixture discovered by a name glob.
     home = Path.home()
     env = os.environ.copy()
+    # Cargo can launch further mise shims after the profile override.
+    if os.name == "nt":
+        mise_data = Path(env.get("LOCALAPPDATA", home / "AppData/Local")) / "mise"
+        mise_config = Path(env.get("APPDATA", home / "AppData/Roaming")) / "mise"
+    else:
+        mise_data = Path(env.get("XDG_DATA_HOME", home / ".local/share")) / "mise"
+        mise_config = Path(env.get("XDG_CONFIG_HOME", home / ".config")) / "mise"
+    env.setdefault("MISE_DATA_DIR", str(mise_data))
+    env.setdefault("MISE_CONFIG_DIR", str(mise_config))
+    env.setdefault("MISE_CACHE_DIR", str(Path(env.get("XDG_CACHE_HOME", home / ".cache")) / "mise"))
     for key, fallback in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
         env.setdefault(key, str(home / fallback))
     env.setdefault("CARGO_TARGET_DIR", str(home / ".cache/station-targets/dendro"))
