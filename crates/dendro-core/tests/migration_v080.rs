@@ -36,7 +36,7 @@ fn migrate(request: MigrateRequest<'_>) -> Result<mig::StageCandidate, mig::Migr
 }
 
 fn oracle_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.agentflow/oracles/v080/T04")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/oracles/v080/T04")
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {

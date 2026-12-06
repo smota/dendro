@@ -2,8 +2,9 @@
 * @smota
 
 # Protected Governance, Release & Licensing Surfaces
-/sdlc.config.json @smota
-/agent-workflow.config.json @smota
+/AGENTS.md @smota
+/scripts/verify.py @smota
+/tests/oracles/ @smota
 /manifests/ @smota
 /.github/ @smota
 /Cargo.toml @smota

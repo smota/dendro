@@ -1,4 +1,0 @@
-{
-  "version": 1,
-  "command": "uv run scripts/verify.py"
-}

@@ -113,7 +113,7 @@ if [[ "$phase" == historical ]]; then
   python3 --version
   # The harness overlays candidate files: require them to equal the recorded commit.
   test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$(cat "$receipts/candidate.commit")"
-  test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock crates scripts/historical_migration_proof.py scripts/fixtures .agentflow/oracles/v080/T04)"
+  test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock crates scripts/historical_migration_proof.py scripts/fixtures tests/oracles/v080/T04)"
   git -C "$GITHUB_WORKSPACE" cat-file -e '6b755135f95e497071790e8e5e358995a8244a18^{commit}'
   status=0
   python3 "$GITHUB_WORKSPACE/scripts/historical_migration_proof.py" \
@@ -168,7 +168,7 @@ with subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", histor
 assert proof["historical_source_archive_sha256"] == archive_hash
 target_base = receipt_path.parent.parent / "historical-targets"
 assert proof["cargo_target_dirs"] == {"historical": str(target_base / "historical"), "candidate": str(target_base / "candidate")}
-assert proof["oracle_sha256"] == blob_hash(candidate, ".agentflow/oracles/v080/T04/frozen.json")
+assert proof["oracle_sha256"] == blob_hash(candidate, "tests/oracles/v080/T04/frozen.json")
 for field in ("candidate_files", "harness_files", "frozen_fixture_files"):
     assert proof[field], f"empty {field}"
     for path, digest in proof[field].items():

@@ -6,7 +6,7 @@ exception is src/ffi.rs, copied byte-for-byte from the narrowly approved scratch
 review-02 boundary. Its SHA256 is
 `31b2d35de0f36b88d665ee03c3f19254a70e2f7dbcf5b68b1debe7af30147412`.
 The original source, audit, conditional review and five-file hash verification
-remain under .agentflow/runs/v080/T24/native-api-evidence/held-mutation/.
+remain under docs/history/legacy-delivery/runs/v080/T24/native-api-evidence/held-mutation/.
 No audited scratch file was changed. The original src/tests.rs is also copied
 byte-for-byte. The original unsafe boundary and source-mode/membership checks
 remain intact; this document does not extend the reviewer's approval to changed
@@ -59,7 +59,7 @@ mutable pathname as authorization. Windows core rename remains typed refusal.
 
 The scoped confinement check is:
 
-    python -X utf8 .agentflow/runs/v080/T24b/production-helper/check-unsafe.py
+    python -X utf8 docs/history/legacy-delivery/runs/v080/T24b/production-helper/check-unsafe.py
 
 It checks the two new crates and the owned core integration Rust files, rejects
 unsafe tokens/lint escapes outside ffi.rs, and pins ffi.rs to its audited hash.

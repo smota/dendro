@@ -2,7 +2,7 @@
 
 Dendro provides local-first fleet intelligence; fleet governance belongs to the operator. Existing Rust safety, parameterized-query, bounded-processing and credential-redaction standards remain in `AGENTS.md`.
 
-Autonomy operates within the configured review and action boundaries. Independent review and human approval remain mandatory where `sdlc.config.json` requires them. A role name, preferred model or heartbeat grants no authority.
+Follow the review and action boundaries in [AGENTS.md](../AGENTS.md). Independent review and high-assurance human approval apply to the proposed commit. A role name, preferred model or heartbeat grants no authority.
 
 Desired configuration, installed configuration and actual runtime evidence are different facts. Verify current occupant identity, task ownership, source history and runtime readiness before admitting work. Unknown evidence remains unknown.
 

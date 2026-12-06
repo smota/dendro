@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dendro v080 synthetic corpus and bounded benchmark protocol (stdlib only).
 
-See --help and .agentflow/evidence/v080/benchmark-runner/README.md.
+See --help and docs/history/legacy-delivery/evidence/v080/benchmark-runner/README.md.
 This runner produces evidence, never independent product acceptance.
 """
 from __future__ import annotations

@@ -26,7 +26,7 @@ CLAUDE.local.md
 .claude/settings.local.json
 gate-lane-verdict.json
 
-# AgentFlow SDLC Run artifacts & Worktrees
+# Local run artifacts and worktrees
 .agent-runs/
 .worktrees/
 node_modules/
@@ -39,7 +39,6 @@ Thumbs.db
 *~
 .idea/
 .vscode/
-/.agentflow/transactions/
 
 # graphify knowledge-graph output (regenerated)
 graphify-out/
