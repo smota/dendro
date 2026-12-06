@@ -137,7 +137,7 @@
         "scripts/validate-path-ownership.mjs",
         ".github/CODEOWNERS",
         "AGENTS.md",
-        ".infinitary/verify.json"
+        "scripts/verify.py"
       ],
       "defaultDeny": false
     }

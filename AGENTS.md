@@ -20,7 +20,7 @@ Dendro is a local-first AI Fleet Intelligence engine for multi-agent fleets, wri
 ## 2. Delivery
 
 - Start subgroup work in the AI infrastructure home. Select a Dendro worktree based on `origin/development` for changes.
-- Use Infinitary for delivery and independent review. An implementation author cannot approve their own candidate. Record the reviewed commit and any separate human approval required for high-assurance work.
+- Use the subgroup delivery workflow. Get independent review of the exact candidate and record any human approval required for high-assurance work.
 - Use Plannotator for subgroup reviews and technical-writing for documentation edits.
 - Preserve frozen oracles in `tests/oracles/` and retain unresolved work, verification evidence, and release holds. The existing backlog pause remains in effect until the operator resumes it.
 - Treat the OpenRig managed sections below as runtime reference. Follow this delivery section for Dendro repository changes.
@@ -67,7 +67,7 @@ Dendro is a local-first AI Fleet Intelligence engine for multi-agent fleets, wri
 
 ## 4. Verification & Quality Gates
 
-Run `uv run scripts/verify.py` from the Dendro worktree before requesting review. This is the same command recorded in `.infinitary/verify.json`.
+Run `uv run scripts/verify.py` from the Dendro worktree before requesting review.
 
 This runs the Rust checks with disposable fixture
 storage and a shared Cargo target. Use `uv run scripts/verify.py -- cargo ...`

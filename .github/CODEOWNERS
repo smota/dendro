@@ -3,7 +3,7 @@
 
 # Protected Governance, Release & Licensing Surfaces
 /AGENTS.md @smota
-/.infinitary/ @smota
+/scripts/verify.py @smota
 /tests/oracles/ @smota
 /manifests/ @smota
 /.github/ @smota
