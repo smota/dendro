@@ -115,7 +115,7 @@ export function changedPaths(packageRoot = process.cwd()) {
 }
 
 export function resolveOwnershipCheck({ seat, paths = [], manifest, env = process.env } = {}) {
-  const resolvedSeat = seat || env.OPENRIG_NODE_ID || seatFromSession(env.OPENRIG_SESSION_NAME)
+  const resolvedSeat = seat || env.DENDRO_SEAT || seatFromSession(env.OPENRIG_SESSION_NAME)
   if (!paths.length) return { ok: true, errors: [], seat: resolvedSeat, paths }
   if (!resolvedSeat) {
     return {
@@ -131,9 +131,17 @@ export function resolveOwnershipCheck({ seat, paths = [], manifest, env = proces
 
 export function checkPathOwnership({ seat, paths = [], manifest } = {}) {
   const errors = []
-  if (!seat) errors.push('seat is required')
+  if (!seat) return { ok: false, errors: ['seat is required'] }
+  const rules = rulesForSeat(manifest, seat)
+  const knownSeats = manifest?.knownSeats ?? DEFAULT_KNOWN_SEATS
+  const assignedByPrefix = rules.some((rule) =>
+    rule.seatPrefixes?.some((prefix) => prefix && seat.startsWith(prefix)),
+  )
+  if (!knownSeats.includes(seat) && !assignedByPrefix) {
+    return { ok: false, errors: [`unknown seat: ${seat}`] }
+  }
   for (const filePath of paths) {
-    for (const rule of rulesForSeat(manifest, seat)) {
+    for (const rule of rules) {
       const denied = (rule.deny ?? []).some((pattern) => matchOwnedPath(pattern, filePath))
       const allowed = (rule.allow ?? []).some((pattern) => matchOwnedPath(pattern, filePath))
       if (denied || (rule.defaultDeny && !allowed)) {
@@ -297,11 +305,11 @@ function main(argv) {
 
   const seatFlag = flag(argv, '--seat')
   const pathsFlag = flag(argv, '--paths')
-  const envSeat = process.env.OPENRIG_NODE_ID || seatFromSession(process.env.OPENRIG_SESSION_NAME)
+  const envSeat = process.env.DENDRO_SEAT || seatFromSession(process.env.OPENRIG_SESSION_NAME)
   const activeSeat = seatFlag || envSeat
 
   let pathCheckErrors = []
-  if (pathsFlag !== null || activeSeat) {
+  if (pathsFlag !== null || activeSeat || process.env.OPENRIG_NODE_ID) {
     const paths =
       pathsFlag === null
         ? changedPaths(packageRoot)
