@@ -11,6 +11,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use duckdb::Connection;
+#[cfg(any(windows, target_os = "linux"))]
+type MigrationConnection = crate::storage::PrivateLibraryConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -1155,12 +1157,13 @@ fn checkpoint_preserving(database: &Path) -> Result<(), MigrationV5Error> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn open_preserving(database: &Path) -> Result<Connection, MigrationV5Error> {
+fn open_preserving(database: &Path) -> Result<MigrationConnection, MigrationV5Error> {
     let runtime = crate::storage::PrivateLibraryRuntime::prepare(database)
         .map_err(|error| MigrationV5Error::Io(error.to_string()))?;
-    runtime
+    let connection = runtime
         .open_preserving_v156(false)
-        .map_err(|error| MigrationV5Error::Duck(error.to_string()))
+        .map_err(|error| MigrationV5Error::Duck(error.to_string()))?;
+    Ok(runtime.retain(connection))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1173,12 +1176,13 @@ fn open_preserving(database: &Path) -> Result<Connection, MigrationV5Error> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn open_cutover(database: &Path) -> Result<Connection, MigrationV5Error> {
+fn open_cutover(database: &Path) -> Result<MigrationConnection, MigrationV5Error> {
     let runtime = crate::storage::PrivateLibraryRuntime::prepare(database)
         .map_err(|error| MigrationV5Error::Io(error.to_string()))?;
-    runtime
+    let connection = runtime
         .attach_upgrading_v200()
-        .map_err(|error| MigrationV5Error::Duck(error.to_string()))
+        .map_err(|error| MigrationV5Error::Duck(error.to_string()))?;
+    Ok(runtime.retain(connection))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -1202,12 +1206,13 @@ fn open_cutover(database: &Path) -> Result<Connection, MigrationV5Error> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn open_live_read(database: &Path) -> Result<Connection, MigrationV5Error> {
+fn open_live_read(database: &Path) -> Result<MigrationConnection, MigrationV5Error> {
     let runtime = crate::storage::PrivateLibraryRuntime::prepare_read_only(database)
         .map_err(|error| MigrationV5Error::Io(error.to_string()))?;
-    runtime
+    let connection = runtime
         .open(true)
-        .map_err(|error| MigrationV5Error::Duck(error.to_string()))
+        .map_err(|error| MigrationV5Error::Duck(error.to_string()))?;
+    Ok(runtime.retain(connection))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

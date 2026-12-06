@@ -1,7 +1,7 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod library_privacy;
 #[cfg(any(windows, target_os = "linux"))]
-pub(crate) use library_privacy::PrivateLibraryRuntime;
+pub(crate) use library_privacy::{PrivateLibraryConnection, PrivateLibraryRuntime};
 
 #[cfg(test)]
 thread_local! {pub(crate) static FRICTION_METADATA_READS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}

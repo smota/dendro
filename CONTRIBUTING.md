@@ -66,6 +66,24 @@ Dendro enforces strict performance and safety guarantees:
 
 Before opening a pull request, all checks must pass cleanly:
 
+Run `uv run scripts/verify.py` for the four standard Rust gates. It runs tests with a
+disposable home and temporary directory, removes fixtures after success or
+failure, and shares one Cargo target across worktrees. To run a focused check,
+use `uv run scripts/verify.py -- cargo test --locked -p dendro-core --test engine_v200`.
+Direct `cargo test` runs bypass fixture isolation and can leave private test
+directories in your home. A terminated verification runner can also leave its
+scratch area at `~/.dendro-verify-*`.
+The runner requires Python 3 and uses Windows PowerShell on Windows to create
+a scratch profile with the explicit ACL that native tests require.
+The default gate preserves the standard Rust check scope. Run the additional
+example, all-target lint, web, and policy checks below before opening a PR.
+You can wrap any individual check with `uv run scripts/verify.py --`.
+
+Normal database closes remove their private `dendro-library-*` spill and
+extension directories. Forced termination, a shutdown deadline, or a process
+abort can leave a runtime directory behind. Dendro does not automatically
+delete old roots, because another process can still own them.
+
 ```sh
 # 1. Workspace compilation (including examples)
 cargo check --locked --workspace --examples

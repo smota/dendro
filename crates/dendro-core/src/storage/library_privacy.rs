@@ -3,6 +3,7 @@ use crate::platform_v1::{self as p, PrivateRoot};
 use anyhow::{anyhow, bail, Result};
 use duckdb::Connection;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -10,9 +11,60 @@ pub(crate) struct PrivateLibraryRuntime(Arc<Runtime>);
 struct Runtime {
     database: PathBuf,
     database_parent: Option<PrivateRoot>,
-    _root: PrivateRoot,
-    spill: PrivateRoot,
-    extensions: PrivateRoot,
+    // Drop children before their parent, after the last connection closes.
+    spill: ScratchDirectory,
+    extensions: ScratchDirectory,
+    _root: ScratchDirectory,
+}
+
+/// Only freshly created library scratch directories get this lifetime.
+/// PrivateRoot itself also represents persistent user data and must not delete it.
+struct ScratchDirectory(Option<PrivateRoot>);
+
+impl Deref for ScratchDirectory {
+    type Target = PrivateRoot;
+    fn deref(&self) -> &PrivateRoot {
+        self.0.as_ref().expect("live scratch directory")
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let Some(root) = self.0.take() else { return };
+        if let Err(error) = remove_scratch(root) {
+            tracing::warn!(%error, "could not remove private DuckDB scratch directory");
+        }
+    }
+}
+
+fn remove_scratch(root: PrivateRoot) -> Result<()> {
+    root.check_anchor()?;
+    // Never recursively traverse a scratch tree. Unknown directories, links,
+    // or replaced anchors fail closed; only admitted library files are removed.
+    for entry in std::fs::read_dir(root.path())? {
+        let entry = entry?;
+        p::verify_library_leaf(&root, &child(&entry.file_name())?)?;
+        std::fs::remove_file(entry.path())?;
+    }
+    root.check_anchor()?;
+    let path = root.path().to_owned();
+    // Windows pins deny directory deletion until all held handles close.
+    drop(root);
+    std::fs::remove_dir(path)?;
+    Ok(())
+}
+
+/// Migration helpers must retain the runtime as long as their connection.
+pub(crate) struct PrivateLibraryConnection {
+    connection: Connection,
+    _runtime: PrivateLibraryRuntime,
+}
+
+impl Deref for PrivateLibraryConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
 }
 static RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, Weak<Runtime>>>> = OnceLock::new();
 fn child(value: &std::ffi::OsStr) -> Result<p::ChildName> {
@@ -43,6 +95,12 @@ fn native_path(path: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("non-Unicode private runtime path"))
 }
 impl PrivateLibraryRuntime {
+    pub(crate) fn retain(self, connection: Connection) -> PrivateLibraryConnection {
+        PrivateLibraryConnection {
+            connection,
+            _runtime: self,
+        }
+    }
     pub(crate) fn prepare(database: &Path) -> Result<Self> {
         Self::prepare_for(database, true)
     }
@@ -85,12 +143,15 @@ impl PrivateLibraryRuntime {
         if std::fs::symlink_metadata(default_spill).is_ok() {
             bail!("unadmitted default DuckDB spill directory");
         }
-        let root = p::create_user_private_root_with_choice(
+        let root = ScratchDirectory(Some(p::create_user_private_root_with_choice(
             "dendro-library-",
             &p::StorageRootChoice::UserProfile,
-        )?;
-        let spill = p::create_unique_private_directory(&root, "spill-")?;
-        let extensions = p::create_unique_private_directory(&root, "extensions-")?;
+        )?));
+        let spill = ScratchDirectory(Some(p::create_unique_private_directory(&root, "spill-")?));
+        let extensions = ScratchDirectory(Some(p::create_unique_private_directory(
+            &root,
+            "extensions-",
+        )?));
         let result = Self(Arc::new(Runtime {
             database: database.clone(),
             database_parent,
@@ -229,5 +290,100 @@ impl PrivateLibraryRuntime {
             root.check_anchor()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    struct Fixture(Option<PrivateRoot>);
+    impl Fixture {
+        fn new() -> Self {
+            Self(Some(
+                p::create_user_private_root_with_choice(
+                    "dendro-runtime-lifecycle-",
+                    &p::StorageRootChoice::UserProfile,
+                )
+                .unwrap(),
+            ))
+        }
+        fn path(&self) -> &Path {
+            self.0.as_ref().unwrap().path()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let root = self.0.take().unwrap();
+            let path = root.path().to_owned();
+            drop(root);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn scratch_lives_until_last_client_and_preserves_database() {
+        let fixture = Fixture::new();
+        let database = fixture.path().join("data.duckdb");
+        let runtime = PrivateLibraryRuntime::prepare(&database).unwrap();
+        let scratch = runtime.0._root.path().to_owned();
+        // Simulate a private library file left behind after the engine closes.
+        drop(
+            runtime
+                .0
+                .spill
+                .create_file(&child(std::ffi::OsStr::new("leftover.tmp")).unwrap())
+                .unwrap(),
+        );
+        let conn = runtime.open(false).unwrap();
+        let conn = runtime.retain(conn);
+        conn.execute_batch("CREATE TABLE durable AS SELECT 42 AS value")
+            .unwrap();
+        let shared = PrivateLibraryRuntime::prepare(&database).unwrap();
+        assert_eq!(scratch, shared.0._root.path());
+        drop(conn);
+        assert!(scratch.is_dir(), "another client still owns the scratch");
+        drop(shared);
+        assert!(!scratch.exists(), "last close must remove the scratch tree");
+        assert!(database.is_file(), "cleanup must preserve the database");
+        let runtime = PrivateLibraryRuntime::prepare_read_only(&database).unwrap();
+        let scratch = runtime.0._root.path().to_owned();
+        let conn = runtime.open(true).unwrap();
+        let conn = runtime.retain(conn);
+        assert_eq!(
+            conn.query_row("SELECT value FROM durable", [], |row| row.get::<_, i32>(0))
+                .unwrap(),
+            42
+        );
+        drop(conn);
+        assert!(!scratch.exists(), "read-only opens must also clean scratch");
+    }
+
+    #[test]
+    fn failed_database_open_releases_scratch() {
+        let fixture = Fixture::new();
+        let database = fixture.path().join("directory.duckdb");
+        std::fs::create_dir(&database).unwrap();
+        let runtime = PrivateLibraryRuntime::prepare(&database).unwrap();
+        let scratch = runtime.0._root.path().to_owned();
+        assert!(runtime.open(false).is_err());
+        drop(runtime);
+        assert!(!scratch.exists());
+        assert!(database.is_dir());
+    }
+
+    #[test]
+    fn cleanup_does_not_traverse_unknown_directories() {
+        let fixture = Fixture::new();
+        let database = fixture.path().join("data.duckdb");
+        let runtime = PrivateLibraryRuntime::prepare(&database).unwrap();
+        let scratch = runtime.0._root.path().to_owned();
+        let unknown = p::create_unique_private_directory(&runtime.0._root, "unknown-").unwrap();
+        let path = unknown.path().to_owned();
+        drop(unknown);
+        drop(runtime);
+        assert!(path.is_dir(), "cleanup must not traverse unknown entries");
+        std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir(scratch).unwrap();
     }
 }

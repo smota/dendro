@@ -82,11 +82,12 @@ Dendro is a local-first AI Fleet Intelligence engine for multi-agent fleets, wri
 
 Before finalizing any change:
 ```bash
-cargo check --workspace
-cargo test --workspace
-cargo clippy --workspace -- -D warnings
-cargo fmt --check
+uv run scripts/verify.py
 ```
+
+This runs the Rust checks with disposable fixture
+storage and a shared Cargo target. Use `uv run scripts/verify.py -- cargo ...`
+for focused checks so tests cannot accumulate fixture roots in the real home.
 
 
 <!-- BEGIN OpenRig MANAGED BLOCK: CULTURE-default.md -->

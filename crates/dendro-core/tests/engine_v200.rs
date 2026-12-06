@@ -30,8 +30,8 @@ fn runtime_is_v2_and_library_privacy_locks() {
     assert_eq!(probe.autoload_known_extensions, "false");
     assert_eq!(probe.lock_configuration, "true");
     assert!(
-        Path::new(&probe.temp_directory).is_dir(),
-        "temp_directory {}",
+        !Path::new(&probe.temp_directory).exists(),
+        "closed library must remove temp_directory {}",
         probe.temp_directory
     );
     assert!(
