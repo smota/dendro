@@ -2288,7 +2288,7 @@
             </div>
             <div class="story-text-content">
               <h3 class="story-headline" id="story-headline-coord">
-                Fleet in Clear regime: 0 Trajectory Vortex loops detected, 32 minor handoff rework returns tracked.
+                Fleet in Clear regime: 0 trajectory anomaly signals, 32 minor handoff rework returns tracked.
               </h3>
               <p class="story-subtext">
                 Lineage walk verified 0 cycles across 18 sender/receiver actor pairs under continuous watchdog assurance.
@@ -3343,7 +3343,7 @@
             <span class="arrow">Open Console →</span>
           </h2>
           <p class="view-card-desc">
-            Distance from the cohort of completed sessions. A trip is an anomaly signal, not an inferred root cause.<span class="sr-only"> A trip is not a cause. All-time counts — window_from/window_to label the snapshot but do not filter.</span>
+            An anomaly signal for sessions with repeated turns and unusual distance from a reference cohort.<span class="sr-only"> A trip is not a cause. All-time counts — window_from/window_to label the snapshot but do not filter.</span>
           </p>
         </div>
         <div class="view-card-preview-stats">
@@ -3734,7 +3734,7 @@
         <article class="insight-card" data-insight-id="I22">
           <div class="insight-id">I22 <span class="view-card-tag tag-emerald">L0 · Harness</span> <button type="button" class="concept-help-btn" data-concept="I22">?</button></div>
           <div class="insight-name">harness.trajectory_vortex</div>
-          <p class="insight-formula">Distance from the cohort centroid of completed sessions. A trip is not a cause. L1 assumptions block that reading. The SQL trigger only marks the session dirty.</p>
+          <p class="insight-formula">I22 combines repetition across three turns with cosine distance from the reference centroid. The SQL trigger marks the session for evaluation.</p>
         </article>
         <article class="insight-card" data-insight-id="I23">
           <div class="insight-id">I23 <span class="view-card-tag tag-emerald">L0 · Harness</span> <button type="button" class="concept-help-btn" data-concept="I23">?</button></div>
@@ -3811,7 +3811,7 @@
               <tr><td><code>v_security_posture</code></td><td>Environment</td><td>I16 / I17</td><td>Closed-vocabulary observations across policy and authority</td></tr>
               <tr><td><code>v_process_resources</code></td><td>Environment</td><td>I14 / I18</td><td>CPU deltas and max sampled RSS per harness and root key</td></tr>
               <tr><td><code>v_executive_governance</code></td><td>Coordination</td><td>Scorecard</td><td>Verification evidence for recovery, cache bleed, peer review</td></tr>
-              <tr><td><code>v_trajectory_vortex</code></td><td>Harness</td><td>I22</td><td>Distance from cohort centroid of completed sessions</td></tr>
+              <tr><td><code>v_trajectory_vortex</code></td><td>Harness</td><td>I22</td><td>Repeated turns and unusual distance from the reference cohort</td></tr>
               <tr><td><code>v_schema_drift</code></td><td>Harness</td><td>I23</td><td>L1 distance of envelope shape key-paths and variants</td></tr>
               <tr><td><code>v_authority_blast_radius</code></td><td>Environment</td><td>I24</td><td>Downstream sessions on evidenced dependency edges</td></tr>
               <tr><td><code>v_counterfactual_routing</code></td><td>Model</td><td>I25</td><td>Simulated fast-tier cost from operator-pinned tier table</td></tr>
@@ -4389,8 +4389,8 @@ function display_status(status, reason) {
         title: 'Trajectory Vortex',
         layer: 'Harness Layer',
         svg: '<svg viewBox="0 0 400 120" width="100%" height="120"><circle cx="160" cy="60" r="38" fill="none" stroke="#10B981" stroke-width="2" stroke-dasharray="4 2"/><circle cx="160" cy="60" r="4" fill="#10B981"/><text x="160" y="98" fill="#10B981" font-size="10" text-anchor="middle">Cohort Centroid (Nominal)</text><path d="M160,60 C210,30 260,20 310,40" fill="none" stroke="#f43f5e" stroke-width="2"/><circle cx="310" cy="40" r="6" fill="#f43f5e" filter="drop-shadow(0 0 6px #f43f5e)"/><text x="310" y="24" fill="#f43f5e" font-size="10" font-weight="700" text-anchor="middle">Drift Session (I22)</text></svg>',
-        intuition: 'Quantifies cosine distance from the cohort centroid of completed sessions. A trajectory vortex represents an agent thrashing or wandering far from typical solution paths. A trip is an anomaly signal, not an inferred root cause.',
-        proof: '<strong>Metric:</strong> Multi-dimensional vector distance against completed task embeddings. Canonical view: <code>v_trajectory_vortex</code>.'
+        intuition: 'I22 flags a session when its turn pattern repeats and its overall pattern differs unusually from the reference group. Use the trip as a signal to investigate.',
+        proof: '<strong>Analyzer:</strong> A three-turn self-transition rate above 0.5 and session cosine distance above the reference 95th percentile are both required. Fewer than five usable reference sessions gives <code>insufficient_sample</code>. Connected fallback rows, including their trip flags, use a message-metadata proxy. View <code>v_trajectory_vortex</code>.'
       },
       'I23': {
         title: 'Schema Drift',
@@ -5290,13 +5290,12 @@ function display_status(status, reason) {
       if (coordHeadline) {
         const regime = vortexCount > 0 ? 'Vortex Risk' : (driftCount > 0 ? 'Drift Observed' : 'Clear regime');
         const qStr = queueFacts != null ? `${formatCount(queueFacts)} queue handoffs tracked` : 'queue telemetry monitored';
-        coordHeadline.textContent = `Fleet in ${regime}: ${vortexCount} Trajectory Vortex loops detected, ${driftCount} drift anomalies, ${qStr}.`;
+        coordHeadline.textContent = `Fleet in ${regime}: ${vortexCount} trajectory anomaly signals, ${driftCount} drift anomalies, ${qStr}.`;
       }
       if (coordSubtext) {
         const edgeFacts = factCount(counts, 'session_edges') ?? factCount(counts, '_dendro_session_edges');
         const edgeStr = edgeFacts != null ? `${formatCount(edgeFacts)} recorded session edges` : 'session lineage';
-        const vNotice = vortexCount > 0 ? `${vortexCount} looping cycles detected` : '0 cycles detected';
-        coordSubtext.textContent = `Lineage walk verified ${edgeStr} with ${vNotice} across observed handoff pairs.`;
+        coordSubtext.textContent = `Lineage evidence: ${edgeStr}.`;
       }
 
       // Update weather strip today column
