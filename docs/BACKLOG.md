@@ -1,8 +1,22 @@
 # Dendro — Product Backlog & Release Hierarchy
 
-This document serves as the authoritative, human-readable index of **Dendro's Multi-Goal Product Backlog**, maintained autonomously under the **AgentFlow SDLC** governance framework.
+This archive preserves the ranked backlog and decisions through the Goal 10 council baseline.
 
-**Synced:** 2026-11-02. **Release preparation:** v0.10.0 (workspace `0.10.0`; newest git tag is `v0.9.0`). **Active backlog:** v1.0.0 / vNext (Goal 10).
+> **Live curated goals:** Active goal rankings now live in [the Backlog.md board](../backlog/tasks/). The board uses `DGOAL-*` IDs and [local configuration](../backlog/config.yml). GitHub tracks issues and pull requests. [ADRs](adr/) record architecture decisions.
+>
+> Run these commands from the repository root. Add `--offline` to the install command when the pnpm store already contains the pinned packages.
+>
+> ```sh
+> pnpm --dir tools/backlog install --frozen-lockfile --ignore-scripts
+> node tools/backlog/node_modules/backlog.md/cli.js task list --plain
+> node tools/backlog/node_modules/backlog.md/cli.js task list --ready --plain
+> node tools/backlog/node_modules/backlog.md/cli.js doctor
+> node scripts/validate-backlog.mjs
+> ```
+>
+> Use one writer per goal and allocate goal IDs serially. After an edit, run the validator to check local references and the archive link. Link GitHub issues and pull requests in the goal's `references` field. Keep their history in GitHub.
+
+**Historical sync date.** 2026-11-02. The archive reflects the v0.10.0 release preparation and the Goal 10 council baseline.
 
 ## Backlog Fulfillment — 2026-10-19 (delivered on `main`)
 
@@ -73,7 +87,7 @@ Clean delivery worktrees may be removed after merge. Source history is recoverab
                                     ▼
        ┌─────────────────────────────────────────────────────────┐
        │ GOAL 9 (v0.9.0 / vNext): Capture, Insights, Platforms   │
-       │ Status: ACTIVE BACKLOG                                  │
+       │ Status: HISTORICAL ARCHIVE                              │
        └─────────────────────────────────────────────────────────┘
 ```
 
@@ -222,9 +236,9 @@ Clean delivery worktrees may be removed after merge. Source history is recoverab
 
 ---
 
-## 🚧 Goal 9 (v0.9.0 / vNext): Active Backlog
+## Goal 9 historical backlog
 
-* **Status:** Active. Nothing in this goal is on `main` as a v0.9.0 deliverable. Open product defect: [#91](https://github.com/smota/dendro/issues/91). OpenRig 0.7 contract [#109](https://github.com/smota/dendro/issues/109) is closed on `development` and is not on `main`. Normative contract for the DuckDB 2.0, intelligence, presentation, and documentation rows: [`history/legacy-delivery/proposals/next-version-2026-10-22/ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`](history/legacy-delivery/proposals/next-version-2026-10-22/ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md) (2026-10-27). That page does not mark `A01`–`A15` done.
+* **Historical status.** The current board tracks the remaining open Goal 9 work as `DGOAL-6` and `DGOAL-7`. This snapshot predates delivery on `main` and records [#91](https://github.com/smota/dendro/issues/91) as open. OpenRig 0.7 contract [#109](https://github.com/smota/dendro/issues/109) is closed on `development` and is not on `main`. Normative contract for the DuckDB 2.0, intelligence, presentation, and documentation rows: [`history/legacy-delivery/proposals/next-version-2026-10-22/ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`](history/legacy-delivery/proposals/next-version-2026-10-22/ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md) (2026-10-27). That page does not mark `A01`–`A15` done.
 * **Objective:** Close the Windows publication failure and the private-path test gaps, then pick up capture and views that v0.8.0 left behind, the other fifteen reference insights from `DESIGN.md`, four active-intelligence analyzers `I22`–`I25`, a DuckDB 2.0.0 LTS / schema-5 migration, and a second platform binding beside OpenRig. New facts, insights, and Nao views are done only together with the presentation gate (`R32`) and the doc-sync gate (`R33`).
 
 ### v0.9.0 / vNext Workplan
