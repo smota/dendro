@@ -1,0 +1,8 @@
+{
+  "name": "dendro-backlog-tools",
+  "private": true,
+  "devDependencies": {
+    "backlog.md": "1.57.4",
+    "yaml": "2.9.1"
+  }
+}
