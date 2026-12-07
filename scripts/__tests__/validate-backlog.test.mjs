@@ -1,17 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { validateBacklogRepo } from '../validate-backlog.mjs'
 
-const BACKLOG_CLI_JS = resolve(process.cwd(), 'tools', 'backlog', 'node_modules', 'backlog.md', 'cli.js')
-
 function makeFixtureRepo(
   t,
   {
     pkgVersion = '1.57.4',
+    yamlVersion = '2.9.1',
     remoteOps = false,
     autoCommit = false,
     taskPrefix = 'DGOAL',
@@ -32,7 +31,7 @@ function makeFixtureRepo(
   mkdirSync(join(dir, 'tools', 'backlog'), { recursive: true })
   writeFileSync(
     join(dir, 'tools', 'backlog', 'package.json'),
-    JSON.stringify({ name: 'fixture', devDependencies: { 'backlog.md': pkgVersion } }),
+    JSON.stringify({ name: 'fixture', devDependencies: { 'backlog.md': pkgVersion, yaml: yamlVersion } }),
   )
   if (rawConfig !== null) {
     writeFileSync(join(dir, 'backlog', 'config.yml'), rawConfig)
@@ -41,12 +40,16 @@ function makeFixtureRepo(
       project_name: '"Dendro"',
       default_status: '"To Do"',
       statuses: '["To Do", "In Progress", "Done"]',
+      labels: '[]',
       date_format: '"yyyy-mm-dd"',
+      max_column_width: '20',
       auto_open_browser: 'true',
       default_port: '6420',
       browser_hostname: '"127.0.0.1"',
       remote_operations: String(remoteOps),
       auto_commit: String(autoCommit),
+      filesystem_only: 'false',
+      bypass_git_hooks: 'false',
       check_active_branches: 'true',
       active_branch_days: '30',
       task_prefix: `"${taskPrefix}"`,
@@ -69,6 +72,63 @@ function makeFixtureRepo(
 test('repository backlog configuration and curated goals pass validation', () => {
   const result = validateBacklogRepo(resolve(process.cwd()))
   assert.equal(result.ok, true, result.errors.join('; '))
+})
+
+test('rejects mismatched installed tooling before launching doctor', (t) => {
+  for (const [mismatchedPackage, expectedVersion] of [
+    ['backlog.md', '1.57.4'],
+    ['yaml', '2.9.1'],
+    ['backlog.md-test-platform', '1.57.4'],
+  ]) {
+    const dir = makeFixtureRepo(t)
+    const modulesDir = join(dir, 'tools', 'backlog', 'node_modules')
+    for (const [name, version] of [
+      ['backlog.md', '1.57.4'],
+      ['yaml', '2.9.1'],
+      ['backlog.md-test-platform', '1.57.4'],
+    ]) {
+      const packageDir = join(modulesDir, name)
+      mkdirSync(packageDir, { recursive: true })
+      writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+        version: name === mismatchedPackage ? '0.0.0' : version,
+      }))
+    }
+    const binary = join(modulesDir, 'backlog.md-test-platform', 'not-an-executable')
+    writeFileSync(
+      join(modulesDir, 'backlog.md', 'resolveBinary.cjs'),
+      `exports.resolveBinaryPath = () => ${JSON.stringify(binary)};\n`,
+    )
+    const result = validateBacklogRepo(dir, {
+      toolingRoot: dir,
+      execDoctor: () => assert.fail('doctor launched with a mismatched package'),
+    })
+
+    assert.equal(result.ok, false)
+    assert.ok(
+      result.errors.includes(`installed ${mismatchedPackage} must be ${expectedVersion} (found 0.0.0)`),
+      result.errors.join('; '),
+    )
+  }
+})
+
+test('matches Backlog.md for display values near nested and multiline settings', (t) => {
+  const dir = makeFixtureRepo(t, {
+    extraLines: [
+      'metadata:\n  max_column_width: 30',
+      'notes: |\n  max_column_width: 40',
+    ],
+  })
+  const result = validateBacklogRepo(dir)
+  assert.equal(result.ok, true, result.errors.join('; '))
+  const cli = resolve('tools', 'backlog', 'node_modules', 'backlog.md', 'cli.js')
+  const displayWidth = execFileSync(process.execPath, [cli, 'config', 'get', 'maxColumnWidth'], {
+    cwd: dir,
+    env: { ...process.env, BACKLOG_CWD: dir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10_000,
+    encoding: 'utf8',
+  })
+  assert.equal(displayWidth.trim(), '20')
 })
 
 test('rejects canonical and archived duplicate backlog IDs with ID and path diagnostics', (t) => {
@@ -149,8 +209,8 @@ test('supports BOM/indented/block-list config, rejects unsafe/migration config w
   const blockListDir = makeFixtureRepo(t, {
     overrides: {
       statuses: '\n  - To Do\n  - In Progress\n  - Done',
+      labels: '\n  - goal-10',
     },
-    extraLines: ['labels:\n  - goal-10'],
   })
   assert.equal(validateBacklogRepo(blockListDir).ok, true)
 
@@ -172,18 +232,27 @@ test('supports BOM/indented/block-list config, rejects unsafe/migration config w
     project_name: 'Dendro',
     default_status: 'To Do',
     statuses: ['To Do', 'In Progress', 'Done'],
+    labels: [],
     date_format: 'yyyy-mm-dd',
+    max_column_width: 20,
     auto_open_browser: true,
     default_port: 6420,
     browser_hostname: '127.0.0.1',
     remote_operations: false,
     auto_commit: false,
+    filesystem_only: false,
+    bypass_git_hooks: false,
     check_active_branches: true,
     active_branch_days: 30,
     task_prefix: 'DGOAL',
   })
   const cases = [
     { name: 'unpinned version', opts: { pkgVersion: '^1.57.4' }, expectedError: 'must pin backlog.md to exact 1.57.4' },
+    { name: 'unpinned YAML', opts: { yamlVersion: '^2.9.1' }, expectedError: 'must pin yaml to exact 2.9.1' },
+    { name: 'invalid labels type', opts: { overrides: { labels: '"goal-10"' } }, expectedError: 'key labels must be array' },
+    { name: 'invalid max column width type', opts: { overrides: { max_column_width: '"20"' } }, expectedError: 'key max_column_width must be number' },
+    { name: 'missing filesystem mode', opts: { omitKeys: ['filesystem_only'] }, expectedError: 'missing required key filesystem_only' },
+    { name: 'invalid hooks type', opts: { overrides: { bypass_git_hooks: '"false"' } }, expectedError: 'key bypass_git_hooks must be boolean' },
     { name: 'remote_operations true', opts: { remoteOps: true }, expectedError: 'remote_operations must be false' },
     { name: 'auto_commit true', opts: { autoCommit: true }, expectedError: 'auto_commit must be false' },
     { name: 'wrong task_prefix', opts: { taskPrefix: 'DEND' }, expectedError: 'task_prefix must be "DGOAL"' },
@@ -202,13 +271,9 @@ test('supports BOM/indented/block-list config, rejects unsafe/migration config w
     const beforeMilestones = readdirSync(join(dir, 'backlog', 'milestones'))
     let doctorCalls = 0
     const res = validateBacklogRepo(dir, {
-      execDoctor: (root) => {
+      execDoctor: () => {
         doctorCalls += 1
-        return spawnSync(process.execPath, [BACKLOG_CLI_JS, 'doctor'], {
-          cwd: root,
-          env: { ...process.env, BACKLOG_CWD: root },
-          encoding: 'utf8',
-        })
+        return { status: 0, stdout: '', stderr: '' }
       },
     })
     assert.equal(res.ok, false, tc.name)

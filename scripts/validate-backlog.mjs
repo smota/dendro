@@ -2,33 +2,34 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PINNED_BACKLOG_VERSION = '1.57.4'
+const PINNED_PACKAGES = { 'backlog.md': '1.57.4', yaml: '2.9.1' }
 const THIS_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const TOOLING_MANIFEST = join('tools', 'backlog', 'package.json')
-const requireTool = createRequire(join(THIS_REPO_ROOT, TOOLING_MANIFEST))
-const YAML = requireTool('yaml')
-const BACKLOG_CLI_JS = join(THIS_REPO_ROOT, dirname(TOOLING_MANIFEST), 'node_modules', 'backlog.md', 'cli.js')
 const TASK_FILENAME_RE = /^dgoal-\d+(?:\.\d+)*(?:\s*-.*)?\.md$/i
 
 const REQUIRED_CONFIG_TYPES = {
   project_name: 'string',
   default_status: 'string',
   statuses: 'array',
+  labels: 'array',
   date_format: 'string',
+  max_column_width: 'number',
   auto_open_browser: 'boolean',
   default_port: 'number',
   browser_hostname: 'string',
   remote_operations: 'boolean',
   auto_commit: 'boolean',
+  filesystem_only: 'boolean',
+  bypass_git_hooks: 'boolean',
   check_active_branches: 'boolean',
   active_branch_days: 'number',
   task_prefix: 'string',
 }
 
-function parseFrontmatter(content, filePath) {
+function parseFrontmatter(YAML, content, filePath) {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
   if (!match) {
     throw new Error(`${filePath}: missing YAML frontmatter`)
@@ -163,7 +164,7 @@ function isRepoLocalTargetValid(rootReal, root, target) {
   return isWithinRoot(rootReal, realpathSync(cur))
 }
 
-function parseSupportedBlockConfig(configRaw) {
+function parseSupportedBlockConfig(YAML, configRaw) {
   const normalizedRaw = configRaw.replace(/^\uFEFF/, '')
   const doc = YAML.parseDocument(normalizedRaw)
   if (doc.errors.length > 0) return null
@@ -186,34 +187,82 @@ function parseSupportedBlockConfig(configRaw) {
   return value
 }
 
-function defaultExecDoctor(root) {
-  return spawnSync(process.execPath, [BACKLOG_CLI_JS, 'doctor'], {
+function readPackageManifest(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function checkInstalledVersion(packageDir, name, expectedVersion, errors) {
+  const actualVersion = readPackageManifest(join(packageDir, 'package.json'))?.version
+  if (actualVersion !== expectedVersion) {
+    errors.push(`installed ${name} must be ${expectedVersion} (found ${actualVersion ?? 'no readable version'})`)
+    return false
+  }
+  return true
+}
+
+function loadInstalledTooling(toolingRoot, errors) {
+  const manifest = join(toolingRoot, TOOLING_MANIFEST)
+  const nodeModules = join(dirname(manifest), 'node_modules')
+  const requireTool = createRequire(manifest)
+  for (const [name, version] of Object.entries(PINNED_PACKAGES)) {
+    if (!checkInstalledVersion(join(nodeModules, name), name, version, errors)) return null
+  }
+
+  try {
+    const { resolveBinaryPath } = requireTool(join(nodeModules, 'backlog.md', 'resolveBinary.cjs'))
+    const binary = resolveBinaryPath()
+    const platformPackage = dirname(binary)
+    if (!checkInstalledVersion(platformPackage, basename(platformPackage), PINNED_PACKAGES['backlog.md'], errors)) {
+      return null
+    }
+    const YAML = requireTool(join(nodeModules, 'yaml'))
+    return { binary, YAML }
+  } catch (error) {
+    errors.push(`could not load the pinned backlog tools: ${error.message}`)
+    return null
+  }
+}
+
+function defaultExecDoctor(root, binary) {
+  return spawnSync(binary, ['doctor'], {
     cwd: root,
-    env: { ...process.env, BACKLOG_CWD: root },
+    env: { ...process.env, BACKLOG_CWD: root, GIT_TERMINAL_PROMPT: '0' },
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 30_000,
+    windowsHide: true,
   })
 }
 
-export function validateBacklogRepo(repoRoot = process.cwd(), { execDoctor = defaultExecDoctor } = {}) {
+export function validateBacklogRepo(
+  repoRoot = process.cwd(),
+  { execDoctor = defaultExecDoctor, toolingRoot = THIS_REPO_ROOT } = {},
+) {
   const errors = []
   const root = resolve(repoRoot)
   const rootReal = existsSync(root) ? realpathSync(root) : root
   let offlinePreconditionsMet = true
 
-  const pkgPath = join(root, TOOLING_MANIFEST)
-  if (!existsSync(pkgPath)) {
-    errors.push('tools/backlog/package.json is missing')
-    offlinePreconditionsMet = false
-  } else {
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    const version = pkg.devDependencies?.['backlog.md'] ?? pkg.dependencies?.['backlog.md']
-    if (version !== PINNED_BACKLOG_VERSION) {
-      errors.push(
-        `tools/backlog/package.json must pin backlog.md to exact ${PINNED_BACKLOG_VERSION} (got ${String(version)})`,
-      )
-      offlinePreconditionsMet = false
+  const pkg = readPackageManifest(join(root, TOOLING_MANIFEST))
+  if (!pkg) {
+    errors.push('tools/backlog/package.json is missing or invalid')
+    return { ok: false, errors, count: 0 }
+  }
+  for (const [name, version] of Object.entries(PINNED_PACKAGES)) {
+    const declaredVersion = pkg.devDependencies?.[name] ?? pkg.dependencies?.[name]
+    if (declaredVersion !== version) {
+      errors.push(`tools/backlog/package.json must pin ${name} to exact ${version} (got ${String(declaredVersion)})`)
     }
   }
+  if (errors.length) return { ok: false, errors, count: 0 }
+
+  const tooling = loadInstalledTooling(resolve(toolingRoot), errors)
+  if (!tooling) return { ok: false, errors, count: 0 }
+  const { binary, YAML } = tooling
 
   const shadowRootConfig = join(root, 'backlog.config.yml')
   if (existsSync(shadowRootConfig)) {
@@ -227,7 +276,7 @@ export function validateBacklogRepo(repoRoot = process.cwd(), { execDoctor = def
     offlinePreconditionsMet = false
   } else {
     const configRaw = readFileSync(configPath, 'utf8')
-    const config = parseSupportedBlockConfig(configRaw)
+    const config = parseSupportedBlockConfig(YAML, configRaw)
     if (!config) {
       errors.push('backlog/config.yml must use unquoted top-level line-form YAML keys supported by Backlog.md')
       offlinePreconditionsMet = false
@@ -277,17 +326,13 @@ export function validateBacklogRepo(repoRoot = process.cwd(), { execDoctor = def
     return { ok: false, errors, count: 0 }
   }
 
-  if (!existsSync(BACKLOG_CLI_JS)) {
-    errors.push(`pinned backlog CLI entrypoint not found at ${BACKLOG_CLI_JS}`)
-  } else {
-    const doctor = execDoctor(root)
-    const output = `${doctor.stdout ?? ''}\n${doctor.stderr ?? ''}`.trim()
-    if (
-      doctor.status !== 0 ||
-      !output.includes('No duplicate IDs, self-referential dependencies, or dependency cycles found.')
-    ) {
-      errors.push(`backlog doctor failed: ${output || `exit ${String(doctor.status)}`}`)
-    }
+  const doctor = execDoctor(root, binary)
+  const output = `${doctor.stdout ?? ''}\n${doctor.stderr ?? ''}`.trim()
+  if (
+    doctor.status !== 0 ||
+    !output.includes('No duplicate IDs, self-referential dependencies, or dependency cycles found.')
+  ) {
+    errors.push(`backlog doctor failed: ${doctor.error?.message ?? (output || `exit ${String(doctor.status)}`)}`)
   }
 
   const activeTaskFiles = collectMarkdownFiles(join(root, 'backlog', 'tasks'), { taskOnly: true })
@@ -303,7 +348,7 @@ export function validateBacklogRepo(repoRoot = process.cwd(), { execDoctor = def
   for (const filePath of [...activeTaskFiles, ...archivedTaskFiles]) {
     const rel = filePath.slice(root.length + 1).replace(/\\/g, '/')
     try {
-      const fm = parseFrontmatter(readFileSync(filePath, 'utf8'), rel)
+      const fm = parseFrontmatter(YAML, readFileSync(filePath, 'utf8'), rel)
       if (typeof fm.id !== 'string' || fm.id.trim() === '') {
         errors.push(`${rel}: missing frontmatter id`)
         continue
@@ -320,7 +365,7 @@ export function validateBacklogRepo(repoRoot = process.cwd(), { execDoctor = def
   for (const filePath of activeDraftFiles) {
     const rel = filePath.slice(root.length + 1).replace(/\\/g, '/')
     try {
-      const fm = parseFrontmatter(readFileSync(filePath, 'utf8'), rel)
+      const fm = parseFrontmatter(YAML, readFileSync(filePath, 'utf8'), rel)
       if (typeof fm.id !== 'string' || fm.id.trim() === '') {
         errors.push(`${rel}: missing frontmatter id`)
         continue

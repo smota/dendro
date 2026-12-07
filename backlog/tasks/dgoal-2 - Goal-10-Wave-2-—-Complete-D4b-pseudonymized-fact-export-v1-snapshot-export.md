@@ -23,5 +23,5 @@ ordinal: 200
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Complete D4b pseudonymized fact-export-v1 snapshot export after D4c (DGOAL-1) and Dendro C1b consumer verification (DGOAL-10; upstream AOB PR #38 merged the frozen C1b contract). Landed prerequisite proof: D4a (#159, 843af37). Held on S1 export-rule compliance and independent Claude security acceptance.
+Complete D4b pseudonymized fact-export-v1 snapshot export after D4c (DGOAL-1) and Dendro C1b consumer verification (DGOAL-10; upstream AOB PR #38 merged the frozen C1b contract). Landed prerequisite proof: D4a (#159, 843af37). Graph readiness does not clear S1 export-rule compliance or independent Claude security acceptance.
 <!-- SECTION:DESCRIPTION:END -->
