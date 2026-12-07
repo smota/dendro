@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use duckdb::Connection;
@@ -75,6 +76,8 @@ fn synthetic_key() -> [u8; 32] {
     key
 }
 
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
 struct Fixture {
     dir: PathBuf,
     database: PathBuf,
@@ -90,9 +93,11 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dendro-t04-{nonce}-{}", process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        // Parallel tests can observe the same clock tick within one process.
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("dendro-t04-{nonce}-{}-{sequence}", process::id()));
+        fs::create_dir(&dir).unwrap();
         let database = dir.join("analytics.duckdb");
         let conn = Connection::open(&database).unwrap();
         let sql = fs::read_to_string(oracle_dir().join("schema3-fixture.sql")).unwrap();
