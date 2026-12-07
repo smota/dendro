@@ -1,0 +1,105 @@
+views {
+  view context {
+    title 'Dendro — System Context'
+    description 'Local-first AI Fleet Intelligence system context showing shipped, optional, stubbed, and proposed external boundaries.'
+
+    include
+      operator,
+      dendro,
+      harnesses_shipped,
+      exports_shipped,
+      harnesses_stubbed,
+      openrig,
+      host_processes,
+      agentflow_connector,
+      otlp_consumer,
+      fact_export_sink
+
+    style * {
+      opacity 100%
+    }
+
+    style element.tag == #shipped {
+      color green
+    }
+
+    style element.tag == #optional {
+      color amber
+    }
+
+    style element.tag == #proposed {
+      color muted
+      border dashed
+    }
+
+    style element.tag == #stubbed {
+      color red
+      border dashed
+    }
+  }
+
+  view containers of dendro {
+    title 'Dendro — Containers & Privacy Boundaries'
+    description 'Container architecture showing direct locked/read-only DuckDB access for CLI/TUI and Studio, staged (Windows/Linux) or direct Nao semantic refresh writes, separate optional dendro serve IPC, and shipped vs optional vs proposed seams.'
+
+    include
+      operator,
+      harnesses_shipped,
+      openrig,
+      otlp_consumer,
+      fact_export_sink,
+      dendro.*
+
+    style element.tag == #shipped {
+      color green
+    }
+
+    style element.tag == #optional {
+      color amber
+    }
+
+    style element.tag == #proposed {
+      color muted
+      border dashed
+    }
+
+    style element.tag == #privacy_boundary {
+      border solid
+    }
+  }
+
+  view ingest_to_insight {
+    title 'Dendro — Ingest-to-Insight Pipeline'
+    description 'End-to-end flow from raw harness logs and private OpenRig snapshots through streaming, redaction, local sealing, and single-tx DuckDB commit, followed by query-time seat attribution for reports and Nao.'
+
+    include
+      harnesses_shipped,
+      openrig,
+      dendro.connectors.watermark_cursor,
+      dendro.connectors.stream_parser,
+      dendro.connectors.openrig_snapshot,
+      dendro.connectors.privacy_scrubber,
+      dendro.core_engine.tx_committer,
+      dendro.duckdb,
+      dendro.core_engine.seat_attribution,
+      dendro.core_engine.insight_registry,
+      dendro.core_engine.graph_retrieval,
+      dendro.cli_tui,
+      dendro.studio,
+      dendro.nao_layer,
+      dendro.fact_exporter
+
+    style element.tag == #shipped {
+      color green
+    }
+
+    style element.tag == #optional {
+      color amber
+    }
+
+    style element.tag == #proposed {
+      color muted
+      border dashed
+    }
+  }
+}

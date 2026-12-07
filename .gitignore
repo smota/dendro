@@ -42,3 +42,8 @@ Thumbs.db
 
 # graphify knowledge-graph output (regenerated)
 graphify-out/
+
+# LikeC4 build and cache outputs
+.likec4/
+docs/architecture/likec4/dist/
+docs/architecture/likec4/.likec4/
