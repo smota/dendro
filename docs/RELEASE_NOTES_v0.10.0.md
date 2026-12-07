@@ -1,29 +1,24 @@
 # Dendro v0.10.0
 
+Dendro v0.10.0 updates local ingest and replay, Windows storage recovery, and access controls for the Connected Web Studio.
+
 ## OpenRig 0.7 contract
 
-Dendro classifies an OpenRig sqlite source before it writes facts. The classes are supported, additive, drifted, and unsupported. A missing `events` or `queue_transitions` table, a missing required column, or a type mismatch is unsupported: Dendro prints one operator line and refuses before facts. An unknown column or a migration newer than the pin is additive and is still ingested. A missing migration table, or a missing non-required table, is drifted. Drifted sources still ingest unless `DENDRO_OPENRIG_CONTRACT=strict`. Any other value, including an unset variable, keeps the warning.
+Dendro classifies an OpenRig SQLite source before it writes facts. The classes are supported, additive, drifted, and unsupported. A missing required table or column, or a required column with the wrong type, causes a refusal before facts are written. Additive sources still ingest. Drifted sources still ingest with a warning unless you set `DENDRO_OPENRIG_CONTRACT=strict`.
 
-`queue.handed_off` is one queue fact. A matching `queue_transitions` row is not counted again. Stateless `seat.activity_changed` does not increment the unknown-event count. Unknown event kinds do.
+Dendro counts a handoff once when both an event and a transition describe it. Stateless seat activity pings remain distinct from unknown event types. The operator status line reports the contract class, rig version, migration, unknown events, dropped records, and a short reason.
 
-The operator line is:
+## Local ingest, Studio, and Windows recovery
 
-```text
-dendro: openrig contract=<supported|additive|drifted|unsupported> rig=<version|unknown> migration=<name|none> unknown_events=<n> dropped=<n> reason=<short>
-```
+- Improve Codex tool discovery and connector field fidelity. Seal session links before publishing facts, and commit an ingest batch and its state in one transaction.
+- Add access controls to the local Connected Web Studio and optional native telemetry. See the [CLI guide](CLI_R1.md) for configuration and usage.
+- Improve Windows schema-5 staging, publication, and rollback diagnostics. Dendro cleans up its own empty spill and extension directories on normal close. Unexpected nonempty directories remain available for inspection.
+- Restore the [Dendro goal board](BACKLOG.md) and [LikeC4 architecture model](architecture/likec4/README.md).
 
-Issue #109 is closed on `development`. It is not on `main`.
+## Release validation
 
-## Windows schema-5 cutover
-
-Schema-5 I/O errors now name the step. The hosted failure was `publish: Access is denied. (os error 5)`. `FlushFileBuffers` needs `GENERIC_WRITE`, and opening a directory in that helper needs `FILE_FLAG_BACKUP_SEMANTICS`. Unix still uses a read-only file. Backup membership, alias handling, and rollback guards are unchanged.
-
-On windows-2022 run 41440996525, `cargo test -p dendro-core --test migration_v5` passed 7 tests, including `exclusive_backup_pointer_cutover_and_rollback` and `windows_provenance_aliases_backup_once_and_preserve_rollback`. Issue #106 is closed.
-
-## Sharing violation is still open
-
-`native_staging_rework` still fails on the hosted elevated runner at the Administrators-grant `publish_replace` with Win32 code 32. On that error only, the test records a Restart Manager note for the source and destination. An empty scan is `none_reported`. The publish path and the audited `ffi.rs` boundary are unchanged. Issue #91 stays open.
+The recovery and documentation changes passed Windows verification. The optimized Overview check exceeded its 50 ms limit on both the tested feature branch and untouched development. The maintainer waived that timing gate for v0.10.0. The maintainer also waived native Windows cross-volume proof for this release. The hosted cross-volume fixture refused the runner volume with an ancestor ownership error. The benchmark threshold and filesystem admission checks still apply in the code.
 
 ## Source basis
 
-These notes cover `development` after the v0.9.1 preparation (`b35452b`) through `736dd24`, plus this metadata commit. The newest git tag remains `v0.9.0`. This preparation does not merge to `main` and does not publish a GitHub release.
+The candidate uses development commit 49354a26c353daa36df9bde5fc51a2411d351103 plus the release notes. The previous published release is v0.9.1.
