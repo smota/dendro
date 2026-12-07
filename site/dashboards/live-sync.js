@@ -2918,8 +2918,8 @@
     trajectory_vortex: {
       title: 'Trajectory vortex',
       kicker: 'For everyone',
-      plain: 'A vortex is a loop: the same work keeps coming back instead of moving forward. The ring tightens when a path repeats more than the tripwire allows.',
-      formula: 'vortex_loops = count(cycles where the next hop returns to a prior actor)\nTripwire: vortex_loops > 0 on a single task path.\nA loop is evidence of churn, not a verdict about who caused it.',
+      plain: 'I22 flags a session when its turn pattern repeats and the session differs unusually from the reference group. An orbit is a visual cue. Check the trip result and whether the reference group was large enough.',
+      formula: 'The I22 analyzer checks three consecutive turns with nonzero vectors. More than half of the adjacent pairs must have cosine distance at most 1e-9.\nThe session is flagged when its cosine distance from the reference centroid also exceeds the 95th percentile of reference distances.\nThe reference uses sessions without a qualifying repetition window. Fewer than five usable reference sessions gives insufficient_sample. Connected fallback rows, including their trip flags, use a message-metadata proxy. The orbit is a visual cue.',
       svg: '<svg viewBox="0 0 640 240" role="img" aria-label="Looping trajectory"><path class="sap-pulse" d="M80 120 C 160 20, 280 20, 320 120 S 480 220, 560 120" fill="none" stroke="#06b6d4" stroke-width="3"/><circle cx="320" cy="120" r="28" fill="none" stroke="#f43f5e" stroke-width="3"/><circle cx="80" cy="120" r="6" fill="#F2A541"/><circle cx="560" cy="120" r="6" fill="#10b981"/></svg>'
     },
     schema_drift: {
