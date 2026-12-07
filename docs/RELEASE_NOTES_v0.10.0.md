@@ -11,7 +11,7 @@ Dendro counts a handoff once when both an event and a transition describe it. St
 ## Local ingest, Studio, and Windows recovery
 
 - Improve Codex tool discovery and connector field fidelity. Seal session links before publishing facts, and commit an ingest batch and its state in one transaction.
-- Add access controls to the local Connected Web Studio and optional native telemetry. See the [CLI guide](CLI_R1.md) for configuration and usage.
+- Add access controls to the local Connected Web Studio. Open the private launch file printed by the CLI to start an authenticated Studio session. See the [Studio launch instructions](ARCHITECTURE.md#45-connected-web-intelligence-studio) and the [optional native telemetry guide](native-product-telemetry.md).
 - Improve Windows schema-5 staging, publication, and rollback diagnostics. Dendro cleans up its own empty spill and extension directories on normal close. Unexpected nonempty directories remain available for inspection.
 - Restore the [Dendro goal board](BACKLOG.md) and [LikeC4 architecture model](architecture/likec4/README.md).
 
