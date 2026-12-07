@@ -66,7 +66,7 @@ impl Fixture {
                 std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
             }
             conn.execute_batch(include_str!(
-                "../../../.agentflow/oracles/v080/T04/schema3-fixture.sql"
+                "../../../tests/oracles/v080/T04/schema3-fixture.sql"
             ))
             .unwrap();
             conn.execute_batch("CHECKPOINT").unwrap();

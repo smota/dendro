@@ -5,6 +5,8 @@ Engine: **DuckDB 2.0.0 LTS (`~1.20000.0`, storage version 69)**
 Product Schema: **Schema 5 (`MIGRATION_V5_TARGET_SCHEMA_VERSION = 5`)**  
 Reference Standard: `DESIGN.md`, `ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`
 
+LikeC4 Model: [`docs/architecture/likec4/`](architecture/likec4/README.md) (keep in sync alongside ADRs when boundaries, runtime paths, or privacy controls change)
+
 ---
 
 ## 1. Design Principles
@@ -14,13 +16,13 @@ Dendro is a local-first AI Fleet Intelligence engine written in **Rust**.
 - **Operational Intelligence is the evidence layer:** Dendro measures seats, handoffs, tool loops, token accounting, and delegation graphs across local agent runs.
 - **Fleet Governance stays with the operator:** Dendro computes evidence, advisory diagnostics, and anomaly indicators. It never autonomously alters agent prompts, kills sessions, or modifies execution routing.
 - **Strict Privacy Boundaries:** No user prompts, agent thoughts, response texts, arguments, or secrets (`sk-`, `ghp_`, Bearer tokens) are persisted to DuckDB or exported to dashboards.
-- **Single-Owner Concurrency:** The trusted daemon (`dendro serve`) acts as the exclusive read-write owner of the analytics database (`dendro.duckdb`). All client tools (CLI, TUI, HTTP, Nao conversational interface) communicate exclusively via typed, capability-bounded RPC. Raw SQL injection and unauthenticated network exposure are rejected by design.
+- **Concurrency and Transport:** In the current runtime, `dendro run` and `dendro watch` acquire the database lock via `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms. The `dendro serve` daemon provides a separate, optional role-token-authenticated JSON IPC path over its configured DuckDB file; raw SQL injection and unauthenticated network exposure are rejected by design.
 
 ---
 
-## 2. Four-Domain Architecture & Domain Topology
+## 2. Insight Domains and Platform Integration
 
-Dendro connects execution evidence across four domains. Platform adapters link those records to the operator’s fleet topology:
+Dendro organizes insights into five domains. The diagram groups Environment and Security to show their shared host evidence. The separate OpenRig integration correlates records to the operator’s fleet topology.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -50,8 +52,8 @@ Dendro connects execution evidence across four domains. Platform adapters link t
 │   └──────────────────────────────┬──────────────────────────────┘      │
 │                                  │                                     │
 │   ┌──────────────────────────────┴──────────────────────────────┐      │
-│   │           Platform Adapters (OpenRig, AgentFlow)            │      │
-│   │  Rig/Seat Binding, Queue Handoffs, Multi-Agent Topology     │      │
+│   │  Platform Integration (OpenRig; AgentFlow/Meshloop proposed)│      │
+│   │  Rig/Seat Binding, Queue Handoffs, AgentFlow-format Evidence│      │
 │   └─────────────────────────────────────────────────────────────┘      │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -59,8 +61,10 @@ Dendro connects execution evidence across four domains. Platform adapters link t
 1. **Model Domain:** Token accounting (`cache_read`, `cache_write`, `input_uncached`, `output_tokens`, `reasoning`), call frequency, provider pricing tiers, and counterfactual model routing simulation.
 2. **Harness Domain:** Capabilities, tool invocations, loop detection, heterogeneous envelopes via `VARIANT`, and behavioral vortex trajectory analysis.
 3. **Coordination & Lineage Domain:** Inter-agent delegation graphs, queue item lifecycles, wall-clock concurrency, and work acceptance yields.
-4. **Environment & Security Domain:** Host resource footprint (CPU, RSS, disk I/O), sandboxing posture, permission boundaries, credential scrubbing, and security blast radius.
-5. **Platform Adapters (OpenRig, AgentFlow, Meshloop):** Connectors providing correlation between raw harness sessions and orchestrator roles, seats, missions, and queue items.
+4. **Environment Domain:** Host placement, resource footprint (CPU, RSS, disk I/O), and execution effects.
+5. **Security Domain:** Isolation, permission boundaries, and evidenced security blast radius.
+
+OpenRig SQLite integration correlates raw harness sessions with orchestrator roles, seats, missions, and queue items. It also classifies AgentFlow-format seat evidence. Standalone AgentFlow and Meshloop connectors remain proposed.
 
 ---
 
@@ -120,13 +124,22 @@ The storage engine maintains the following authoritative canonical tables:
 20. **`dendro_semantic_state`:**
     Cache invalidation flag used to signal when Nao views require materialization.
 
+### 3.2. Per-Batch Transactional Atomicity & Crash-Boundary Replay (`MTN-20 / D4a`)
+Every per-file ingestion batch (streaming JSONL/Markdown harness logs in `crates/dendro-connectors/src/stream.rs` and verified export bundles in `crates/dendro-connectors/src/exports.rs`) and every per-snapshot OpenRig ingest (`ingest_openrig` in `crates/dendro-connectors/src/ingest.rs`) is persisted through `AnalyticsStore::commit_ingest_batch` inside **one** DuckDB transaction:
+- **All-or-Nothing Batch Commit:** A single transaction writes the file baseline (`file_source_baselines`), cumulative counters (`codex_counters`), usage rows (`usage_facts`) and model overlays, tool rows (`tool_facts`) and categories/settlements, message rows (`message_facts`), skill rows (`skill_facts`), session lineage edges (`session_edges`), security events (`security_facts`), session link facts and fallback retirements (`session_facts`), warnings (`warnings`), and finally the file watermark (`source_files`) and incremental reader checkpoint (`dendro-internal:reader:<source_id>:<generation>`). For OpenRig snapshots, `store.with_openrig_fact_batch` wraps row-provenance updates (`openrig_row_records`), mutable-source disclosures (`mutable_source_disclosures`), OpenRig fact tables (`identity_facts`, `activity_facts`, `queue_facts`, `skill_facts`, `seat_roles`, `destination_snapshots`), and `commit_ingest_batch` (writing the `source_files` revision watermark last) in one transaction.
+- **Watermark Ordering & Per-Batch Completeness Guarantee:** Whatever a committed watermark covers is already durable in that batch's transaction. The `source_files` watermark and reader state advance at the end of the same transaction as the facts they cover—never in a separate earlier or later transaction—and `source_files.native_session` plus the reader-marker session are written on every batch once known (from batch 1 onwards, never overwritten with `NULL` or `''` on single-session sources). Any failure or crash before `tx.commit()` rolls back every fact family, warning, and watermark mutation for that batch.
+- **Per-Batch `session_facts` Persistence, Sticky Conflict Latch & Resume Seeding:** When `ReadLimits` split a file pass into multiple bounded batches, every batch persists all `session_facts` observed up to its committed watermark together with the sticky `header_conflict` latch, while the final batch recomputes the final link decision for the pass. Intermediate multi-batch states are safe because each committed state reflects the exact lines covered by its watermark: a later conflicting session header can only flip a session row from linked to `'unlinked'` (never `'unlinked'` to linked), and the D3 `session_facts` upsert (`ON CONFLICT (source_key) DO UPDATE`) enforces that sticky one-way transition. On a resumed pass (`!reset_generation && prefix_end > 0`), in-memory per-pass session state (`header_conflict` via `source_has_header_conflict` and existing session rows via `source_session_facts` / `source_native_session`) is seeded from the store before scanning so a resumed pass reaches the exact same final state as an uninterrupted pass.
+- **Bounded-Memory Staging Appenders inside Transactions:** High-volume `usage_facts` and `tool_facts` batches use connection-scoped temporary staging tables (`CREATE TEMP TABLE usage_stage` / `tool_stage`) whose creation (`CREATE TEMP TABLE`) and drop (`DROP TABLE`) are transactional inside `tx`, populated via `tx.appender(...)`, followed by `INSERT INTO ... SELECT ... FROM *_stage ON CONFLICT (source_key) DO NOTHING; DROP TABLE *_stage;`. This preserves both the 1 GB refresh memory cap (`SET memory_limit='1GB'` on store open and bulk ingest) and full transactional rollback on abort.
+- **Intentional Separate Writers:** Outside per-file and per-snapshot `commit_ingest_batch` transactions, four bounded operations intentionally commit in their own transactions: (1) staged root-discovery and unreadable-file warnings (`source <name> missing`, `native_entry_unreadable`, `native_file_unreadable`, `export_discovery_failed`) in `ingest.rs`; (2) export refusal warnings (`ExportRefused` and post-batch returned warning notes) in `ingest.rs` / `exports.rs` when an export file is refused without advancing a watermark; (3) live watch process resource sampling via `AnalyticsStore::commit_process_samples` (`process_identities` and `process_samples`); and (4) post-loop OpenRig seat-lifetime reconciliation via `AnalyticsStore::replace_seat_bounds`.
+- **Crash-Boundary Replay Guarantee:** Re-running ingestion after an interrupted or failed batch resumes from the last committed `source_files` byte watermark and `ReaderState`, producing the exact same database state (identical row counts, primary keys, watermarks, and fact payloads, with zero lost or duplicated facts) as an uninterrupted pass.
+
 ---
 
 ## 4. Advanced Analytical Subsystems
 
 ### 4.1. Graph Engine (`lineage_graph_v1`)
-Lineage analysis uses DuckDB's SQL:2023 Property Graph extension (`duckpgq`):
-- Enabled via `SET active_grammar_extensions = ['duckpgq'];`.
+Lineage analysis includes an optional library-level DuckDB SQL:2023 Property Graph helper (`duckpgq` in `lineage_graph_v1`):
+- Enabled in the optional helper via `SET active_grammar_extensions = ['duckpgq'];`.
 - Defines property graph projections over `session_edges` and `security_facts`.
 - **Evidenced-Only Invariant:** Traversal filters strictly on `status = 'evidenced'`. Edges with status `absent`, `truncated`, or `conflict` are ineligible for reachability.
 - **Fixed Traversal Directions:**
@@ -134,7 +147,7 @@ Lineage analysis uses DuckDB's SQL:2023 Property Graph extension (`duckpgq`):
   - Child $\to$ Parent: `return`, `join`.
   - Prior Attempt $\to$ Later Attempt: `retry`.
 - **Hop Ceiling:** Graph walks are bounded by an 8-hop limit to ensure real-time response.
-- **Rust Fallback:** If `duckpgq` is absent, the pure Rust implementation in `crates/dendro-core/src/session_lineage.rs` provides 100% fixture parity.
+- **Active Rust Path (`I24`):** The shipped `I24` entry point (`crates/dendro-core/src/insight_v1/reference/i24_blast_radius.rs`) imports `lineage_graph_v1::i24_blast_radius`, which calls the in-memory Rust walker `lineage_graph_v1::blast_radius` rather than the optional `duckpgq` loader.
 - **Non-Claim:** Structural reachability measures dependency exposure, not inherited security authority.
 
 ### 4.2. Retrieval Subsystem (`retrieval_v1`)
@@ -143,12 +156,12 @@ Consists of three complementary mechanisms:
 2. **Incremental Full-Text Search (`fts`):** Indexes curated diagnostic classes in `_dendro_redacted_diagnostics` via `PRAGMA create_fts_index(..., incremental := 1)`. User text is never indexed.
 3. **DuckLake 1.1 Local Partitions:** Enables exporting immutable, pseudonymized Parquet partitions to a local export directory for cross-fleet analysis without network exposure.
 
-### 4.3. Trusted Daemon (`dendro serve`)
-Dendro provides single-owner concurrency via `dendro serve`:
-- Only `dendro serve` opens the read-write DuckDB connection or embedded `quack` protocol SQL session.
-- Clients connect via local IPC: a Unix domain socket (`0700`) on Linux/macOS or a Named Pipe (private DACL) on Windows.
+### 4.3. Typed IPC Daemon (`dendro serve`)
+Dendro provides a separate, optional typed-IPC boundary via `dendro serve`:
+- When running, `dendro serve` handles typed capability RPC queries as role-token-authenticated JSON over a Unix domain socket (`0700`) on Linux/macOS or a Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`), opening its configured DuckDB file for typed reads and appends rather than using native selected storage.
+- Normal CLI `run`/`watch` writes (`main.rs`) use `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms.
 - Unauthenticated loopback TCP is strictly prohibited.
-- Same-user isolation is enforced by typed capability RPC checks rather than ambient process permissions. Client processes cannot execute raw SQL statements.
+- Authorization is enforced by role-token checks (`Cli`, `Tui`, `Http`, `Nao`, `Hook` HMAC-SHA256 tokens) and Unix socket (`0700`) permissions on POSIX rather than OS peer identity. Client processes cannot execute raw SQL statements over IPC.
 
 ### 4.4. Advisory & Pre-flight Engine (`dendro advise`)
 The advisory subsystem evaluates fleet operational health across four core questions:
@@ -165,10 +178,16 @@ The advisory subsystem evaluates fleet operational health across four core quest
 The browser studio presents the local evidence engine through a loopback server:
 
 ```sh
-dendro dashboard --serve 127.0.0.1:4242 --site-dir ./site
+dendro dashboard --serve --site-dir ./site
 ```
 
-The command serves the studio and typed JSON presentation endpoints on `127.0.0.1`, `localhost`, or `[::1]`. Wildcard and external binds are refused. This presentation interface is distinct from the trusted daemon's local IPC. Browser payloads follow the same zero-content privacy boundary as reports.
+The command serves the studio and typed JSON presentation endpoints on loopback only (`127.0.0.0/8`, `localhost`, or `[::1]`); wildcard and external binds are refused. Use `--serve` without an address, or `--serve auto`, to let Studio choose the bind address (port `8080`). On Linux and Windows, this default automatic selection draws a fresh random address in `127.0.0.0/8`, excluding `127.0.0.1`, from the OS CSPRNG and fails closed if randomness is unavailable. Explicit addresses are preserved; `localhost` resolves to `127.0.0.1`, and launch URLs use the numeric bound IP. Other platforms, including macOS, select `127.0.0.1` automatically because arbitrary loopback aliases may require setup. The native private-file layer currently refuses macOS launch-file creation (`macos_private_create_not_admitted`); the address fallback does not bypass that gate. This presentation interface is distinct from the trusted daemon's local IPC. Browser payloads follow the same zero-content privacy boundary as reports.
+
+Each launch draws a fresh 256-bit key from the OS CSPRNG. Separate HMAC-SHA256 capabilities authenticate the one-time browser launch and subsequent session; verification uses the HMAC crate's constant-time tag comparison. The CLI prints only the path to an exclusively created owner-only launch HTML file beside the database (Linux mode `0600`, Windows private DACL, inside a verified private directory). Open that file in a browser and follow its link. A successful exchange consumes the launch capability, removes the file, and sets a host-only `HttpOnly; SameSite=Strict; Path=/` session cookie. A minimal same-origin interstitial replaces the capability URL with the studio URL. No secret is printed or logged. Restart the command to issue a new launch capability; prior session tokens no longer authenticate. A non-private database directory fails closed with an owner-only-directory error: use an owner-controlled directory with Unix mode `0700` or a private Windows DACL. Studio does not change existing directory permissions. Startup failures, Ctrl+C/shutdown, and server cancellation explicitly remove the launch file; Drop remains a fallback. Creating a new launch file removes stale regular `studio-launch-<16 hex digits>.html` files beside that database, preserving symlinks, directories, and unrelated names. Abrupt termination such as SIGKILL can leave an expired file until the next launch.
+
+Every `/api/*` request, including SSE, requires that session cookie. All static files also require it because HTML may embed snapshot data. Requests must carry exactly the bound loopback IP authority and port in `Host`; a supplied `Origin` must exactly match `http://<bound-authority>`. Cross-site/same-site fetch metadata is refused outside the one-time launch exchange. Missing or incorrect credentials return `401`, an incorrect Host returns `421`, and a cross-origin Origin returns `403`, before any data query or file read. Responses disable caching, referrer disclosure, MIME sniffing, and framing; the server grants no cross-origin CORS access. At most 64 connections are handled concurrently, including long-lived SSE streams; excess connections wait in the operating system's listener backlog. Header reads remain bounded to 16 KiB and five seconds.
+
+The cookie has no `Domain` attribute and expires with the browser session, but browsers scope cookies to an IP/host, **not a port**. The port in its name does not isolate it. Random automatic loopback selection on Linux and Windows prevents ordinary services reached at `127.0.0.1` from receiving this cookie; it is a mitigation, not an access-control boundary between local processes. A service reached by the browser on another port of the selected random IP (including a service listening on a wildcard address) can still receive the bearer cookie. With an explicit `127.0.0.1`, `localhost`, or `[::1]` bind, and with the macOS address fallback if native launch-file support is admitted, this cross-port exposure remains on the shared loopback host. If the operator visits another local user's service on that host, it can receive the session cookie and replay it to Studio for the rest of the server launch. `HttpOnly`, `SameSite`, Host/Origin checks, and the cookie name's port do not prevent receipt by that server or manual replay with matching headers. Restarting Studio invalidates the token; it does not retroactively protect disclosed data. An already-compromised same-user process is also outside this browser isolation boundary.
 
 | Endpoint | Role |
 | --- | --- |
@@ -198,7 +217,7 @@ Offline semantic materialization has separate scope rules. The domain views `v_m
 
 ## 5. Reference Insights Registry (`I01`–`I25`)
 
-Dendro implements 25 reference insights across all four domains:
+Dendro defines 25 catalog insights (`I01`–`I25`) across five domains (`Model`, `Harness`, `Coordination`, `Environment`, `Security`); Studio calls `evaluate_catalog` (`I01`–`I25`) while CLI/TUI `insights` calls `evaluate` (the 6-entry v0.8.0 reference set):
 
 | ID | Identifier | Domain | Core Meaning |
 |:---|:---|:---|:---|

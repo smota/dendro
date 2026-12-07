@@ -42,10 +42,7 @@ impl Drop for Fixture {
     }
 }
 fn oracle() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../.agentflow/oracles/v080/T05/frozen.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("../../../tests/oracles/v080/T05/frozen.json")).unwrap()
 }
 fn vector(id: &str) -> Value {
     oracle()["vectors"]
@@ -103,7 +100,7 @@ fn reason_eq(reasons: &[&str], expected: &Value) {
 fn frozen_oracle_identity_and_all_34_vectors() {
     assert_eq!(
         hex::encode(Sha256::digest(include_bytes!(
-            "../../../.agentflow/oracles/v080/T05/frozen.json"
+            "../../../tests/oracles/v080/T05/frozen.json"
         ))),
         "cb7f914737c6f2c2c9fa4fe8359fe28f7b321839fc8e391cf4c72e7b4f729160"
     );

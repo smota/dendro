@@ -1,0 +1,211 @@
+model {
+  operator = actor 'Operator / Developer' {
+    #shipped
+    description 'Runs local AI coding harnesses, inspects Dendro CLI/TUI/Studio, and queries Nao.'
+  }
+
+  harnesses_shipped = system 'Shipped AI Coding Harnesses' {
+    #shipped
+    description 'Claude Code, OpenAI Codex, Pi, and Grok local JSONL session logs (read-only).'
+  }
+
+  exports_shipped = system 'Opt-in Verified Exports' {
+    #optional
+    description 'Cursor, Windsurf, Goose, and Devin (ATIF-v1.7) explicit export roots (no HOME autodiscovery).'
+  }
+
+  harnesses_stubbed = system 'Stubbed / Deferred Harnesses' {
+    #stubbed
+    description 'Antigravity agy (ParserPending, source_not_admitted), Linux strace (syscall_v1), and Windows ETW (windows_events_v1).'
+  }
+
+  openrig = system 'OpenRig Orchestrator' {
+    #optional
+    description 'Optional local SQLite lifecycle store (openrig.sqlite, MIGRATION_PIN 141_session_agent_runner.sql), copied to a private staging snapshot before read-only ingest.'
+  }
+
+  host_processes = system 'Host OS Processes' {
+    #shipped
+    description 'Live OS process tree sampled via sysinfo for CPU, RSS, disk I/O, and isolation posture.'
+  }
+
+  agentflow_connector = system 'AgentFlow / Meshloop & AOB' {
+    #proposed
+    description 'Proposed platform connector (Backlog P3) and deferred agent-otel-bridge (aob) connector; not implemented in Rust crates.'
+  }
+
+  otlp_consumer = system 'Local OTLP Health Receiver' {
+    #optional
+    description 'Optional loopback socket receiving only dendro.operation.count and dendro.operation.duration (off by default).'
+  }
+
+  fact_export_sink = system 'Fact Export Consumer (fact-export-v1)' {
+    #proposed
+    description 'Proposed opt-in consumer for zero-content pseudonymized Parquet fact bundles (Goal 10 / D4b).'
+  }
+
+  dendro = system 'Dendro Fleet Intelligence' {
+    #shipped
+    description 'Local-first Rust AI Fleet Intelligence engine. Operational intelligence is the evidence layer; fleet governance stays with the operator.'
+
+    cli_tui = container 'Dendro CLI & 7-Tab TUI' {
+      #shipped
+      technology 'Rust (dendro-cli, ratatui, tachyonfx)'
+      description 'CLI commands (run/watch write via run_locked_with_manifest; insights runs the 6-entry evaluate subset; status/advise/report/trace/export read via ReadRequest) and 7-tab TUI cockpit.'
+    }
+
+    studio = container 'Connected Web Studio' {
+      #shipped #privacy_boundary
+      technology 'Rust HTTP+SSE + Static Site (connected_web.rs, site/)'
+      description 'Loopback-only server (127.0.0.0/8, localhost, [::1]; auto bind on Linux/Windows picks CSPRNG 127.x.y.z, explicit IPv4/IPv6 loopback also accepted) reading DuckDB directly via ReadRequest / AccessMode::ReadOnly and serving the full I01-I25 catalog (evaluate_catalog), one-time HMAC launch HTML, HttpOnly SameSite=Strict cookie, /api/query, /api/events, and offline viewer.html.'
+    }
+
+    daemon = container 'Typed IPC Daemon (dendro serve)' {
+      #optional #privacy_boundary
+      technology 'Rust IPC (serve_v1.rs)'
+      description 'Separate optional server speaking role-token-authenticated JSON over a Unix socket (0700) or Windows Named Pipe, opening its configured DuckDB file for typed reads and appends rather than using native selected storage; rejects TCP and raw SQL. Not the exclusive writer or a dependency of CLI/TUI, Studio, or Nao.'
+    }
+
+    connectors = container 'Connectors & Privacy Gate' {
+      #shipped #privacy_boundary
+      technology 'Rust (dendro-connectors)'
+      description 'Streaming JSONL parsers, private OpenRig SQLite snapshot reader, environment_v1 sampler, secret redaction, local session sealing, and optional link-id-v1 computation.'
+
+      stream_parser = component 'Streaming Log & Export Parsers' {
+        #shipped
+        technology 'BufReader JSONL + VerifiedExport'
+        description 'Line-by-line streaming parsers for Claude Code, Codex, Pi, Grok, and explicit export adapters; agy/strace/etw remain stubbed.'
+      }
+
+      openrig_snapshot = component 'OpenRig Snapshot Reader' {
+        #optional #privacy_boundary
+        technology 'snapshot_sqlite + rusqlite read-only'
+        description 'Copies openrig.sqlite into a private staging snapshot, checks contract version, and prepares per-snapshot lifecycle and identity batches.'
+      }
+
+      privacy_scrubber = component 'Privacy & Redaction Gate' {
+        #shipped #privacy_boundary
+        technology 'privacy.rs + link-id-v1'
+        description 'Redacts secret prefixes (sk-, ghp_, gho_, xai-, Bearer), drops prompts/thoughts/raw args, locally seals session IDs (seal_session), and separately computes optional link-id-v1 (K_link) from raw native_session before sealing.'
+      }
+
+      watermark_cursor = component 'Incremental Source Cursor' {
+        #shipped
+        technology 'source_files + file_source_baselines'
+        description 'source_files stores both byte_offset and prefix_sha256; on replay the parser verifies the prefix and rescans the verified prefix from offset 0 for context rather than seeking past it.'
+      }
+    }
+
+    watcher = container 'Filesystem Watcher' {
+      #shipped
+      technology 'Rust (dendro-watcher, notify)'
+      description 'Shipped debounced recursive watcher (1.75s) feeding live file-change pulse counts (WorkerEvent::WatcherPulse) to the TUI; separate from dendro watch (environment_v1 process sampler).'
+    }
+
+    core_engine = container 'Analytics & Insight Engine' {
+      #shipped
+      technology 'Rust (dendro-core)'
+      description 'Evaluates 6-entry CLI/TUI reference insights (evaluate) and the 25-entry Studio catalog (evaluate_catalog) across 5 domains, query-time seat attribution, advisory checks, tripwires, and counterfactual routing, with optional library-level graph and retrieval helpers.'
+
+      tx_committer = component 'Single-Transaction Batch Committer' {
+        #shipped
+        technology 'commit_ingest_batch'
+        description 'Commits per-file or per-snapshot fact batches, file_source_baselines, source_files cursors (byte_offset + prefix_sha256), and semantic dirty flag in one DuckDB transaction.'
+      }
+
+      seat_attribution = component 'Query-Time Seat Attribution' {
+        #shipped
+        technology 'dendro-core::metrics::session_bindings'
+        description 'Links sessions at report and semantic query time strictly by exact (harness, native_session) against stored identity_facts (Collision on conflict; zero heuristics; does not use K_link).'
+      }
+
+      insight_registry = component 'Insights & Advisory Engine (I01-I25)' {
+        #shipped
+        technology 'insight_v1 + advise_v1 + tripwire_v1'
+        description 'Evaluates the 6-entry reference set (evaluate) for CLI/TUI and the 25-entry catalog (evaluate_catalog) across 5 domains (Model, Harness, Coordination, Environment, Security) for Studio; I24 calls the in-memory Rust walker in lineage_graph_v1 and I22 computes its own cosine distance.'
+      }
+
+      graph_retrieval = component 'Graph, FTS & DuckLake Helpers' {
+        #optional
+        technology 'lineage_graph_v1 + retrieval_v1'
+        description 'Optional library-level helpers (duckpgq property graph loader, FTS diagnostics, aggregate DuckLake local partitions) not invoked by the shipped I22 or I24 insight entry points.'
+      }
+    }
+
+    duckdb = database 'Local DuckDB Store (dendro.duckdb)' {
+      #shipped #privacy_boundary
+      technology 'DuckDB 2.0.0 LTS (Schema 5, storage v69)'
+      description 'Local columnar store (run_locked_with_manifest for CLI/watch writes; ReadRequest / AccessMode::ReadOnly for Studio; staged replacement selection on Windows/Linux for Nao) holding zero-content fact tables, source_files cursors, _dendro_tripwire_outbox, harness_envelope (VARIANT), and harness_trajectory.'
+    }
+
+    nao_layer = container 'Nao Semantic Layer' {
+      #optional
+      technology 'semantic.rs + semantic_views.sql + templates/nao/'
+      description 'On Windows and Linux, dendro materialize and dendro ask (on an initialized store when scope is supplied or cache is missing/stale unless --no-refresh is set) publish a replacement selection via staged writes (semantic::refresh_request); other platforms refresh directly. Matches 6 intents deterministically without SQL generation.'
+    }
+
+    platform_io = container 'Platform Policy & Private I/O' {
+      #shipped #privacy_boundary
+      technology 'dendro-platform-policy + dendro-windows-private-io'
+      description 'Path containment, symlink refusal, and Windows private DACL / NTFS handle custody (sole audited Win32 FFI unsafe boundary).'
+    }
+
+    telemetry_emitter = container 'Opt-in OTLP Telemetry Emitter' {
+      #optional
+      technology 'telemetry.rs (dendro-cli)'
+      description 'Off by default. Bounded 32-item queue emitting only dendro.operation.count and dendro.operation.duration to loopback socket.'
+    }
+
+    fact_exporter = container 'Fact Export Pipeline (fact-export-v1)' {
+      #proposed
+      technology 'Proposed Goal 10 (D4b)'
+      description 'Proposed opt-in zero-content pseudonymized per-table Parquet snapshot exporter; not yet implemented in Rust crates.'
+    }
+  }
+
+  // Context relationships
+  operator -[sync]-> dendro.cli_tui 'Runs CLI commands and 7-tab TUI'
+  operator -[sync]-> dendro.studio 'Opens launch HTML and views dashboards'
+  operator -[sync]-> dendro.nao_layer 'Asks fleet questions via dendro ask'
+  operator -[ipc]-> dendro.daemon 'Connects via optional typed IPC (Unix socket / Named Pipe)'
+
+  harnesses_shipped -[async_stream]-> dendro.connectors 'Streams local JSONL logs (read-only)'
+  exports_shipped -[sync]-> dendro.connectors 'Imports explicit export roots (opt-in)'
+  harnesses_stubbed -[proposed_flow]-> dendro.connectors 'Stubbed / ParserPending (not admitted)'
+  openrig -[sync]-> dendro.connectors 'Copies openrig.sqlite to private staging snapshot (optional)'
+  host_processes -[async_stream]-> dendro.connectors 'Samples CPU, RSS, disk I/O via sysinfo'
+  agentflow_connector -[proposed_flow]-> dendro.connectors 'Proposed P3 / deferred aob connector'
+
+  // Container relationships
+  dendro.cli_tui -[sync]-> dendro.core_engine 'Runs ingest, 6-entry insights (evaluate), and advice'
+  dendro.cli_tui -[sync]-> dendro.duckdb 'Writes via run_locked_with_manifest; reads via ReadRequest'
+  dendro.studio -[sync]-> dendro.duckdb 'Reads directly via ReadRequest / AccessMode::ReadOnly'
+  dendro.nao_layer -[sync]-> dendro.duckdb 'Refreshes 12 guarded views and reads via ReadRequest'
+  dendro.daemon -[sync]-> dendro.core_engine 'Dispatches typed IPC queries (separate optional path)'
+  dendro.studio -[sync]-> dendro.platform_io 'Writes owner-only launch HTML'
+
+  dendro.connectors -[sync]-> dendro.core_engine 'Passes zero-content fact batches, sealed IDs, and optional link-id-v1'
+  dendro.watcher -[async_stream]-> dendro.cli_tui 'Sends debounced file-change pulse counts to TUI'
+
+  dendro.core_engine -[sync]-> dendro.duckdb 'Commits facts and queries Schema 5 tables'
+  dendro.cli_tui -[async_stream]-> dendro.telemetry_emitter 'Records operation count and duration'
+  dendro.telemetry_emitter -[async_stream]-> otlp_consumer 'Opt-in loopback OTLP JSON POST /v1/metrics'
+  dendro.duckdb -[proposed_flow]-> dendro.fact_exporter 'Reads zero-content tables for snapshot export'
+  dendro.fact_exporter -[proposed_flow]-> fact_export_sink 'Writes proposed opt-in Parquet bundle'
+
+  // Ingest-to-insight component flow
+  harnesses_shipped -[async_stream]-> dendro.connectors.stream_parser 'Appends JSONL lines'
+  dendro.connectors.watermark_cursor -[sync]-> dendro.connectors.stream_parser 'Supplies source_files byte_offset and prefix_sha256 for verified prefix rescan'
+  dendro.connectors.stream_parser -[sync]-> dendro.connectors.privacy_scrubber 'Passes parsed events'
+  dendro.connectors.privacy_scrubber -[sync]-> dendro.core_engine.tx_committer 'Passes redacted facts, sealed session IDs, and optional link-id-v1'
+  openrig -[sync]-> dendro.connectors.openrig_snapshot 'Copies openrig.sqlite to private staging snapshot'
+  dendro.connectors.openrig_snapshot -[sync]-> dendro.core_engine.tx_committer 'Passes per-snapshot lifecycle and identity batch'
+  dendro.core_engine.tx_committer -[sync]-> dendro.duckdb 'Single-transaction commit + source_files cursor update'
+  dendro.duckdb -[sync]-> dendro.core_engine.seat_attribution 'Loads stored identity_facts at query/report time'
+  dendro.core_engine.seat_attribution -[sync]-> dendro.cli_tui 'Supplies exact (harness, native_session) seat bindings for reports'
+  dendro.nao_layer -[sync]-> dendro.core_engine.seat_attribution 'Resolves seat bindings for semantic materialization'
+  dendro.duckdb -[sync]-> dendro.core_engine.insight_registry 'Queries Schema 5 fact tables directly'
+  dendro.core_engine.insight_registry -[sync]-> dendro.cli_tui 'Returns 6-entry reference insights (evaluate) and L0-L3 advice'
+  dendro.core_engine.insight_registry -[sync]-> dendro.studio 'Evaluates full I01-I25 catalog (evaluate_catalog) for Studio'
+  dendro.duckdb -[sync]-> dendro.studio 'Feeds /api/query and SSE invalidation directly (read-only)'
+}

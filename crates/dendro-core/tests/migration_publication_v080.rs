@@ -29,7 +29,7 @@ impl Fixture {
         let connection = Connection::open(&db).unwrap();
         connection
             .execute_batch(include_str!(
-                "../../../.agentflow/oracles/v080/T04/schema3-fixture.sql"
+                "../../../tests/oracles/v080/T04/schema3-fixture.sql"
             ))
             .unwrap();
         connection.execute_batch("CHECKPOINT").unwrap();

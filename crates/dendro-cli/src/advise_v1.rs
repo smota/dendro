@@ -128,36 +128,26 @@ pub enum AdviseBackend<'a> {
 pub type FactSource<'a> = AdviseBackend<'a>;
 
 fn compute_watermark_from_conn(conn: &duckdb::Connection, question: &str) -> u64 {
+    compute_watermark(question, |sql| {
+        conn.query_row(sql, [], |row| row.get(0)).unwrap_or(0)
+    })
+}
+
+fn compute_watermark(question: &str, mut count: impl FnMut(&str) -> u64) -> u64 {
     match question {
-        "model_cohort_baseline" => conn
-            .query_row("SELECT COUNT(*) FROM usage_facts", [], |r| r.get(0))
-            .unwrap_or(0),
+        "model_cohort_baseline" => count("SELECT COUNT(*) FROM usage_facts"),
         "skill_effectiveness_audit" => {
-            let s: u64 = conn
-                .query_row("SELECT COUNT(*) FROM skill_facts", [], |r| r.get(0))
-                .unwrap_or(0);
-            let t: u64 = conn
-                .query_row("SELECT COUNT(*) FROM tool_facts", [], |r| r.get(0))
-                .unwrap_or(0);
-            let vt: u64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM tool_facts WHERE failed = false AND structured_write = true",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
+            let s = count("SELECT COUNT(*) FROM skill_facts");
+            let t = count("SELECT COUNT(*) FROM tool_facts");
+            let vt = count(
+                "SELECT COUNT(*) FROM tool_facts WHERE failed = false AND structured_write = true",
+            );
             s * 1_000_000 + t * 1_000 + vt
         }
-        "delegation_loop_risk" => conn
-            .query_row("SELECT COUNT(*) FROM session_edges", [], |r| r.get(0))
-            .unwrap_or(0),
+        "delegation_loop_risk" => count("SELECT COUNT(*) FROM session_edges"),
         "environment_readiness" => {
-            let sec: u64 = conn
-                .query_row("SELECT COUNT(*) FROM security_facts", [], |r| r.get(0))
-                .unwrap_or(0);
-            let id: u64 = conn
-                .query_row("SELECT COUNT(*) FROM identity_facts", [], |r| r.get(0))
-                .unwrap_or(0);
+            let sec = count("SELECT COUNT(*) FROM security_facts");
+            let id = count("SELECT COUNT(*) FROM identity_facts");
             sec + id
         }
         _ => 0,
@@ -184,9 +174,11 @@ impl<'a> AdviseBackend<'a> {
     fn compute_watermark(&self, question: &str) -> u64 {
         match self {
             AdviseBackend::Store(store) => {
-                if let Ok(count) = store
-                    .with_private_connection(|conn| Ok(compute_watermark_from_conn(conn, question)))
-                {
+                if let Ok(count) = store.with_private_connection(|conn| {
+                    Ok(compute_watermark(question, |sql| {
+                        conn.query_row(sql, [], |row| row.get(0)).unwrap_or(0)
+                    }))
+                }) {
                     return count;
                 }
                 match question {

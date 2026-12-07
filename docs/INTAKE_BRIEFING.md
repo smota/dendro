@@ -85,5 +85,5 @@ Neste momento, você deve conduzir a **Fase 0 de Descoberta**:
    * Estrutura do produto, fluxos de uso, schemas analíticos, primeiros dashboards do Nao, arquitetura do site/landing page e especificações de documentação.
 
 4. **Entrega do Documento:**
-   * Registre o resultado completo no arquivo local `docs/PRODUCT_SPECIFICATION.md` e em `.agentflow/PRODUCT.md`.
+   * Registre o resultado completo no arquivo local `docs/PRODUCT_SPECIFICATION.md` e em `docs/PRODUCT.md`.
    * Envie uma mensagem de conclusão detalhada quando o documento estiver finalizado para que possamos apresentar ao Sam para revisão e Go-Ahead oficial!

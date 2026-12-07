@@ -36,7 +36,7 @@ Analytics databases written before this change counted every Pi or Codex file un
 
 ## Source summary (AC1)
 
-The `sources` field of `dendro run` lists each configured root. Default configured roots for Pi include both OpenRig-managed sessions (`$OPENRIG_HOME/state/pi`) and standalone user sessions (`$HOME/.pi/agent/sessions`). A Claude, Codex or Pi root reads `<harness> files=<n> records_read=<r> usage_records=<u>`. A record is one complete, non-blank JSONL line read by this run. Lines below the stored watermark were read by an earlier run and are not counted again, and a trailing line without its newline is not a record yet. `usage_records` counts the usage facts stored by this run after duplicate messages are skipped, so it can be lower than `records_read`. The OpenRig root reads `openrig events=<n> ...`, where `events` counts the rows of the `events` table read from the private copy. The queue tables are read too, for chain and destination evidence, and are not counted. A root that does not exist is listed as `<harness> missing`, records the warning `source <harness> missing`, and the other roots still run.
+The `sources` field of `dendro run` lists each configured root. Default configured roots for Pi include both OpenRig-managed sessions (`$OPENRIG_HOME/state/pi`) and standalone user sessions (`$HOME/.pi/agent/sessions`). A Claude, Codex or Pi root reads `<harness> files=<n> records_read=<r> usage_records=<u>`. A record is one complete, non-blank JSONL line read by this run. Lines below the stored watermark were read by an earlier run and are not counted again, and a trailing line without its newline is not a record yet. `usage_records` counts the usage facts stored by this run after duplicate messages are skipped, so it can be lower than `records_read`. The OpenRig root reads `openrig events=<n> ...`, where `events` counts the rows of the `events` table read from the private copy. The queue tables are read too, for chain and destination evidence, and are not counted. The same root prints `dendro: openrig contract=<supported|additive|drifted|unsupported> rig=<version|unknown> migration=<name|none> unknown_events=<n> dropped=<n> reason=<short>`. `supported` matches the pinned columns and migration tail. `additive` is an unknown column or a newer migration name; ingest continues. `drifted` means the migration table is unreadable or a non-required table is missing; ingest continues and the line is the warning. `unsupported` means `events` or `queue_transitions` is missing, or a required column is missing or has the wrong type; that source stops before facts are written. `DENDRO_OPENRIG_CONTRACT=strict` treats `drifted` the same way. Any other value, including an unset variable, keeps the warning. `unknown_events` counts event kinds this reader does not store. `dropped` stays 0. A root that does not exist is listed as `<harness> missing`, records the warning `source <harness> missing`, and the other roots still run.
 
 ## Token totals per session and seat (AC6)
 
@@ -235,13 +235,13 @@ dendro dashboard --html ./dendro-dashboard.html
 
 The web studio includes Living Growth Rings, a Tactile Time Machine Scrubber, Apple Health Story Highlights, the four-layer Stack X-Ray, five-layer capability intelligence, group-by rollups, and the `I22`–`I25` consoles. Browser calendar selections include `today`, `24h`, `7d`, `30d`, `this_month`, `last_month`, `all`, and custom `YYYY-MM-DD..YYYY-MM-DD`. Exact UTC bounds accompany readable labels such as **Oct 20 – Oct 27, 2026**. Date-only custom ranges include the selected end day. These calendar selections do not extend the CLI's existing `--window 1h|24h|7d|30d|all` vocabulary or change its recorded-bounds semantics.
 
-### `serve` — trusted single-owner daemon
+### `serve` — optional typed-IPC daemon
 
 ```sh
 dendro serve [--db <path>] [--socket <path>] [--once]
 ```
 
-`dendro serve` owns the raw read-write DuckDB session. Clients use typed, capability-bounded local IPC through a private Unix socket or Windows Named Pipe. It is a separate command and interface from `dendro dashboard --serve`, which presents the browser studio. No raw SQL interface is exposed to browser clients.
+`dendro serve` is a separate, optional server speaking role-token-authenticated JSON over a private Unix socket (`0700`) or Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`), opening its configured `--db` DuckDB file for typed reads and appends rather than using native selected storage. Normal CLI `run`/`watch` writes use `run_locked_with_manifest`, while Studio and Nao access DuckDB directly. It is a separate command and interface from `dendro dashboard --serve`, which presents the browser studio. No raw SQL interface is exposed to browser or IPC clients.
 
 ### `advise` — operator pre-flight advice
 
@@ -252,6 +252,19 @@ dendro advise --mcp-schema
 ```
 
 `dendro advise` evaluates `model_cohort_baseline`, `skill_effectiveness_audit`, `delegation_loop_risk`, or `environment_readiness`. Use `--db`, `--harness`, `--skill`, and `--session` to select the relevant evidence; `--json` returns structured output and `--mcp-schema` prints the advisory tool schema. `--budget-ms` sets the evaluation budget. The warm p95 target is **<=15ms**; an exceeded budget returns `advisory_budget_exceeded` rather than partial advice. This is not a cold-start guarantee. Advice remains operator-facing and pull-only.
+
+### Release-profile latency SLA enforcement
+
+Wall-clock latency SLAs are enforced in release-profile test gates (`cfg!(not(debug_assertions))`), while debug-profile test runs retain all functional, schema, conservation, and zero-write assertions without failing on unoptimized wall-clock variance under load:
+
+- **Direct Overview (`<50ms` max across 20 warm iterations on the 5,500-fact census):**
+  ```sh
+  cargo test --release -p dendro-core --lib --locked overview::tests::test_direct_overview_performance_5500_facts
+  ```
+- **`dendro advise` (`<=15ms` warm p95 across 30 runs on the frozen fixture, `A11`):**
+  ```sh
+  cargo test --release -p dendro-cli --test advise --locked test_warm_p95_under_15ms_and_zero_writes
+  ```
 
 `dendro ask` remains the supported-intent entry point over Nao semantic projections. Use `dendro ask --list-intents` for the catalog; materialization and missing-evidence rules remain unchanged.
 
@@ -269,9 +282,9 @@ The table below catalogs every subcommand declared in `crates/dendro-cli/src/mai
 | `watch` | `main.rs` | Ingest | Sample agent processes (CPU, memory, disk, exit) into the analytics database. | `--db <path>`, `--interval <dur>`, `--duration <dur>`, `--once`, `--harness <name>`, `--flush-every <dur>` |
 | `run-agent` | `main.rs` | Ingest | Launch an agent process and sample that process tree from its exact PID. | `--db <path>`, `--harness <name>`, `--interval <dur>`, `--flush-every <dur>`, `-- <command>` |
 | `run` | `main.rs` | Ingest | Ingest local harness roots into the analytics DuckDB database with private staging. | `--db <path>`, `--root <spec>`, `--frozen`, `--write-manifest`/`--manifest-out <path>`, `--sealed <path>` |
-| `serve` | `main.rs` | Engine | Start trusted single-owner daemon holding raw DuckDB/`quack` connection over local IPC (`0700` socket / Named Pipe). | `--db <path>`, `--socket <path>`, `--once` |
+| `serve` | `main.rs` | Engine | Start optional role-token-authenticated JSON IPC daemon over its configured DuckDB file (`0700` Unix socket / Named Pipe). | `--db <path>`, `--socket <path>`, `--once` |
 | `advise` | `main.rs` | Advisory | Operator pre-flight advisor with MCP tool schema for 4 canonical questions and a warm $\le 15\text{ms}$ budget. | `--db <path>`, `--question <id>`, `--harness <name>`, `--skill <name>`, `--session <id>`, `--json`, `--mcp-schema`, `--budget-ms <n>` |
-| `insights` | `main.rs` | Report | Run each compiled reference insight (`I01`–`I25`) against the selected database. | `--db <path>`, `--json`, `--harness <name>`, `--session <id>` |
+| `insights` | `main.rs` | Report | Run the six compiled v0.8.0 reference insights (`evaluate`) against the selected database. | `--db <path>`, `--json`, `--harness <name>`, `--session <id>` |
 | `report` | `main.rs` | Report | Print an Operational Intelligence report (`links`, `activity`, `handoffs`, `tokens`, `decisions`). | `<kind>`, `--format <fmt>`, `--viz`, `--anomaly <kind>`, `--friction`, `--db <path>`, `--rig <rig>`, `--window <w>`, `--from <utc>`, `--to <utc>` |
 | `trace` | `main.rs` | Trace | Print trace inputs, source keys, and intermediate calculations for one metric ID. | `--metric-id <id>`, `--db <path>`, `--rig <rig>`, `--window <w>`, `--from <utc>`, `--to <utc>` |
 | `assert` | `main.rs` | Governance | Emit an advisory CI verdict: 0 pass, 2 breach, 3 insufficient evidence. | `--db <path>`, `--rig <rig>`, `--window <w>`, `--max-rework-rate <r>`, `--max-idle-rate <r>` |

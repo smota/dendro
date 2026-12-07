@@ -1,22 +1,13 @@
-## Summary
+## Why
 
-<!-- High-level summary of changes -->
+## What changed
 
-Closes #<issue-number>
+## How verified
 
-## Workflow Evidence
+## Independent review
 
-- **Phase Passes:** Phase 1-5 completed
-- **Role Verification:** Tested against canonical acceptance criteria
+<!-- Record the reviewed commit, reviewer, and any required human approval. -->
 
-## Agent Review
+## Related work
 
-- **Implemented by:** <runtime-platform>
-- **Executor:** <execution-target>
-- **Reviewed by:** <runtime-platform>
-- **Independent reviewer:** YES | NO
-
-## Checks
-
-- [ ] All CI and repository validators pass
-- [ ] No regression in test suite
+<!-- Link the issue, goal, or relevant follow-up. -->
