@@ -235,13 +235,13 @@ dendro dashboard --html ./dendro-dashboard.html
 
 The web studio includes Living Growth Rings, a Tactile Time Machine Scrubber, Apple Health Story Highlights, the four-layer Stack X-Ray, five-layer capability intelligence, group-by rollups, and the `I22`–`I25` consoles. Browser calendar selections include `today`, `24h`, `7d`, `30d`, `this_month`, `last_month`, `all`, and custom `YYYY-MM-DD..YYYY-MM-DD`. Exact UTC bounds accompany readable labels such as **Oct 20 – Oct 27, 2026**. Date-only custom ranges include the selected end day. These calendar selections do not extend the CLI's existing `--window 1h|24h|7d|30d|all` vocabulary or change its recorded-bounds semantics.
 
-### `serve` — trusted single-owner daemon
+### `serve` — optional typed-IPC daemon
 
 ```sh
 dendro serve [--db <path>] [--socket <path>] [--once]
 ```
 
-`dendro serve` owns the raw read-write DuckDB session. Clients use typed, capability-bounded local IPC through a private Unix socket or Windows Named Pipe. It is a separate command and interface from `dendro dashboard --serve`, which presents the browser studio. No raw SQL interface is exposed to browser clients.
+`dendro serve` is a separate, optional server speaking role-token-authenticated JSON over a private Unix socket (`0700`) or Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`), opening its configured `--db` DuckDB file for typed reads and appends rather than using native selected storage. Normal CLI `run`/`watch` writes use `run_locked_with_manifest`, while Studio and Nao access DuckDB directly. It is a separate command and interface from `dendro dashboard --serve`, which presents the browser studio. No raw SQL interface is exposed to browser or IPC clients.
 
 ### `advise` — operator pre-flight advice
 
@@ -282,9 +282,9 @@ The table below catalogs every subcommand declared in `crates/dendro-cli/src/mai
 | `watch` | `main.rs` | Ingest | Sample agent processes (CPU, memory, disk, exit) into the analytics database. | `--db <path>`, `--interval <dur>`, `--duration <dur>`, `--once`, `--harness <name>`, `--flush-every <dur>` |
 | `run-agent` | `main.rs` | Ingest | Launch an agent process and sample that process tree from its exact PID. | `--db <path>`, `--harness <name>`, `--interval <dur>`, `--flush-every <dur>`, `-- <command>` |
 | `run` | `main.rs` | Ingest | Ingest local harness roots into the analytics DuckDB database with private staging. | `--db <path>`, `--root <spec>`, `--frozen`, `--write-manifest`/`--manifest-out <path>`, `--sealed <path>` |
-| `serve` | `main.rs` | Engine | Start trusted single-owner daemon holding raw DuckDB/`quack` connection over local IPC (`0700` socket / Named Pipe). | `--db <path>`, `--socket <path>`, `--once` |
+| `serve` | `main.rs` | Engine | Start optional role-token-authenticated JSON IPC daemon over its configured DuckDB file (`0700` Unix socket / Named Pipe). | `--db <path>`, `--socket <path>`, `--once` |
 | `advise` | `main.rs` | Advisory | Operator pre-flight advisor with MCP tool schema for 4 canonical questions and a warm $\le 15\text{ms}$ budget. | `--db <path>`, `--question <id>`, `--harness <name>`, `--skill <name>`, `--session <id>`, `--json`, `--mcp-schema`, `--budget-ms <n>` |
-| `insights` | `main.rs` | Report | Run each compiled reference insight (`I01`–`I25`) against the selected database. | `--db <path>`, `--json`, `--harness <name>`, `--session <id>` |
+| `insights` | `main.rs` | Report | Run the six compiled v0.8.0 reference insights (`evaluate`) against the selected database. | `--db <path>`, `--json`, `--harness <name>`, `--session <id>` |
 | `report` | `main.rs` | Report | Print an Operational Intelligence report (`links`, `activity`, `handoffs`, `tokens`, `decisions`). | `<kind>`, `--format <fmt>`, `--viz`, `--anomaly <kind>`, `--friction`, `--db <path>`, `--rig <rig>`, `--window <w>`, `--from <utc>`, `--to <utc>` |
 | `trace` | `main.rs` | Trace | Print trace inputs, source keys, and intermediate calculations for one metric ID. | `--metric-id <id>`, `--db <path>`, `--rig <rig>`, `--window <w>`, `--from <utc>`, `--to <utc>` |
 | `assert` | `main.rs` | Governance | Emit an advisory CI verdict: 0 pass, 2 breach, 3 insufficient evidence. | `--db <path>`, `--rig <rig>`, `--window <w>`, `--max-rework-rate <r>`, `--max-idle-rate <r>` |

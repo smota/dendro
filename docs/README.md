@@ -31,6 +31,7 @@ Bring in your local records, investigate a run, and compare your options.
 Understand how the evidence is collected, organized, and explained.
 
 - [System Architecture Blueprint](ARCHITECTURE.md) — The execution stack, analytical engine, and privacy design.
+- [LikeC4 Architecture Model](architecture/likec4/README.md) — Context, container, and ingest-to-insight views with shipped/optional/proposed boundaries (maintained from `development`).
 - [Data Flow & Live Sync](ARCHITECTURE_FLOWS.md) — Follow records from source to connected view.
 - [Data Dictionary (Schema 5)](DATA_DICTIONARY.md) — Tables, fields, and metric definitions.
 - [Offline Fleet Explorer Format](OFFLINE_FLEET_EXPLORER_FORMAT.md) — Standalone analytical report envelope and schema specification.

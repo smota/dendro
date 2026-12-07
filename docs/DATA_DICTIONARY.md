@@ -12,7 +12,7 @@ Governing Standard: `DESIGN.md`, `ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`
 Dendro analytics runs on **DuckDB 2.0.0 LTS** (`~1.20000.0`, storage version 69).
 - **Target Schema Version:** Schema 5 (`MIGRATION_V5_TARGET_SCHEMA_VERSION = 5`), tracked in `dendro_meta.schema_version`.
 - **DuckDB Storage Version:** Storage version 69 for live database cutover; historical backups (`dendro.duckdb.pre-v200.bak`) retain storage version 68 for compatibility with v0.8.0 DuckDB 1.5.6.
-- **Single-Owner Concurrency:** The trusted daemon (`dendro serve`) is the single owner opening raw DuckDB / `quack` connections. All client processes (CLI, TUI, HTTP, Nao, and agent hooks) communicate via typed RPC over private transport (Unix domain socket mode `0700` or Windows Named Pipe with owner/SYSTEM/Administrators DACL). Arbitrary SQL execution is strictly forbidden.
+- **Concurrency & Transport:** Normal CLI `run`/`watch` writes acquire the lock via `run_locked_with_manifest`, Studio reads via `ReadRequest` / `AccessMode::ReadOnly`, and Nao reads via `ReadRequest` and refreshes via staged writes (`semantic::refresh_request`) on Windows/Linux or directly on other platforms. The optional `dendro serve` daemon opens its configured DuckDB file for typed reads and appends over a Unix domain socket (`0700`) or Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`) using role-token-authenticated JSON. Arbitrary SQL execution is strictly forbidden.
 - **Privacy & Security Constraints:**
   - No raw prompts, responses, tool parameter values, or credential secrets are ever persisted.
   - Token prefixes (`sk-`, `ghp_`, `gho_`, `xai-`, Bearer tokens) are redacted before storage.
@@ -460,8 +460,8 @@ than guessing invocation identities.
 ## 5. Extensions & Subsystems
 
 ### 5.1. Lineage Graph (`lineage_graph_v1`)
-Lineage analysis is powered by DuckDB's SQL:2023 Property Graph Extension (`duckpgq`):
-- **Grammar Configuration:** `SET active_grammar_extensions = ['duckpgq'];`.
+Lineage analysis includes an optional library-level DuckDB SQL:2023 Property Graph helper (`duckpgq` in `lineage_graph_v1`):
+- **Optional Helper Configuration:** `SET active_grammar_extensions = ['duckpgq'];`.
 - **Physical Tables:** Views over `session_edges` (`work_edges`) and `security_facts` (`security_decisions`).
 - **Edge Eligibility:** Strictly restricted to `status = 'evidenced'`. Edges with status `absent`, `truncated`, or `conflict` are never traversed for reachability.
 - **Fixed Traversal Directions:**
@@ -469,7 +469,7 @@ Lineage analysis is powered by DuckDB's SQL:2023 Property Graph Extension (`duck
   - `return`, `join`: Child $\to$ Parent.
   - `retry`: Prior attempt $\to$ Later attempt.
 - **Hop Ceiling:** Bounded traversal with default ceiling of 8 hops to prevent cycle traps.
-- **Rust Fallback:** When the `duckpgq` extension is unavailable, `crates/dendro-core/src/session_lineage.rs` executes the identical deterministic graph walk.
+- **Active Rust Path (`I24`):** The shipped `I24` entry point (`i24_blast_radius.rs`) imports `lineage_graph_v1::i24_blast_radius`, which calls the in-memory Rust walker `lineage_graph_v1::blast_radius` rather than the optional `duckpgq` loader.
 
 ### 5.2. Retrieval Subsystem (`retrieval_v1`)
 Consists of three complementary mechanisms:
@@ -477,11 +477,11 @@ Consists of three complementary mechanisms:
 2. **Incremental Full-Text Search (`fts`):** Indexes curated diagnostic strings in `_dendro_redacted_diagnostics` via `PRAGMA create_fts_index(..., incremental := 1)`. User prompts, file paths, and argument values are excluded from indexing.
 3. **DuckLake 1.1 Export:** Generates immutable, pseudonymized Parquet partitions in the local export directory for cross-machine baseline analysis. Partitions never contain raw identifiers or prompt text.
 
-### 5.3. Daemon (`dendro serve`)
-Single-owner trusted daemon process:
-- Sole holder of the read-write DuckDB connection and embedded `quack` protocol SQL session.
-- Client requests connect over a private Unix domain socket (`0700`) or Windows Named Pipe (restricted DACL).
-- Arbitrary SQL execution is refused; all client requests are strictly typed RPC commands. Unauthenticated loopback TCP listeners are forbidden.
+### 5.3. Typed IPC Daemon (`dendro serve`)
+Separate optional IPC daemon process:
+- Opens its configured DuckDB file for typed reads and appends rather than using native selected storage.
+- Client requests connect over a private Unix domain socket (`0700`) or Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`) using role-token-authenticated JSON.
+- Arbitrary SQL execution is refused; all client requests are strictly typed commands. Unauthenticated loopback TCP listeners are forbidden.
 
 ### 5.4. Advisory Engine (`dendro advise`)
 Operator-visible intelligence advisor and Model Context Protocol (MCP) server:

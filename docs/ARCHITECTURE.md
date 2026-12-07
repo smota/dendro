@@ -5,6 +5,8 @@ Engine: **DuckDB 2.0.0 LTS (`~1.20000.0`, storage version 69)**
 Product Schema: **Schema 5 (`MIGRATION_V5_TARGET_SCHEMA_VERSION = 5`)**  
 Reference Standard: `DESIGN.md`, `ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`
 
+LikeC4 Model: [`docs/architecture/likec4/`](architecture/likec4/README.md) (keep in sync alongside ADRs when boundaries, runtime paths, or privacy controls change)
+
 ---
 
 ## 1. Design Principles
@@ -14,13 +16,13 @@ Dendro is a local-first AI Fleet Intelligence engine written in **Rust**.
 - **Operational Intelligence is the evidence layer:** Dendro measures seats, handoffs, tool loops, token accounting, and delegation graphs across local agent runs.
 - **Fleet Governance stays with the operator:** Dendro computes evidence, advisory diagnostics, and anomaly indicators. It never autonomously alters agent prompts, kills sessions, or modifies execution routing.
 - **Strict Privacy Boundaries:** No user prompts, agent thoughts, response texts, arguments, or secrets (`sk-`, `ghp_`, Bearer tokens) are persisted to DuckDB or exported to dashboards.
-- **Single-Owner Concurrency:** The trusted daemon (`dendro serve`) acts as the exclusive read-write owner of the analytics database (`dendro.duckdb`). All client tools (CLI, TUI, HTTP, Nao conversational interface) communicate exclusively via typed, capability-bounded RPC. Raw SQL injection and unauthenticated network exposure are rejected by design.
+- **Concurrency and Transport:** In the current runtime, `dendro run` and `dendro watch` acquire the database lock via `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms. The `dendro serve` daemon provides a separate, optional role-token-authenticated JSON IPC path over its configured DuckDB file; raw SQL injection and unauthenticated network exposure are rejected by design.
 
 ---
 
-## 2. Four-Domain Architecture & Domain Topology
+## 2. Insight Domains and Platform Integration
 
-Dendro connects execution evidence across four domains. Platform adapters link those records to the operator’s fleet topology:
+Dendro organizes insights into five domains. The diagram groups Environment and Security to show their shared host evidence. The separate OpenRig integration correlates records to the operator’s fleet topology.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -50,8 +52,8 @@ Dendro connects execution evidence across four domains. Platform adapters link t
 │   └──────────────────────────────┬──────────────────────────────┘      │
 │                                  │                                     │
 │   ┌──────────────────────────────┴──────────────────────────────┐      │
-│   │           Platform Adapters (OpenRig, AgentFlow)            │      │
-│   │  Rig/Seat Binding, Queue Handoffs, Multi-Agent Topology     │      │
+│   │  Platform Integration (OpenRig; AgentFlow/Meshloop proposed)│      │
+│   │  Rig/Seat Binding, Queue Handoffs, AgentFlow-format Evidence│      │
 │   └─────────────────────────────────────────────────────────────┘      │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -59,8 +61,10 @@ Dendro connects execution evidence across four domains. Platform adapters link t
 1. **Model Domain:** Token accounting (`cache_read`, `cache_write`, `input_uncached`, `output_tokens`, `reasoning`), call frequency, provider pricing tiers, and counterfactual model routing simulation.
 2. **Harness Domain:** Capabilities, tool invocations, loop detection, heterogeneous envelopes via `VARIANT`, and behavioral vortex trajectory analysis.
 3. **Coordination & Lineage Domain:** Inter-agent delegation graphs, queue item lifecycles, wall-clock concurrency, and work acceptance yields.
-4. **Environment & Security Domain:** Host resource footprint (CPU, RSS, disk I/O), sandboxing posture, permission boundaries, credential scrubbing, and security blast radius.
-5. **Platform Adapters (OpenRig, AgentFlow, Meshloop):** Connectors providing correlation between raw harness sessions and orchestrator roles, seats, missions, and queue items.
+4. **Environment Domain:** Host placement, resource footprint (CPU, RSS, disk I/O), and execution effects.
+5. **Security Domain:** Isolation, permission boundaries, and evidenced security blast radius.
+
+OpenRig SQLite integration correlates raw harness sessions with orchestrator roles, seats, missions, and queue items. It also classifies AgentFlow-format seat evidence. Standalone AgentFlow and Meshloop connectors remain proposed.
 
 ---
 
@@ -134,8 +138,8 @@ Every per-file ingestion batch (streaming JSONL/Markdown harness logs in `crates
 ## 4. Advanced Analytical Subsystems
 
 ### 4.1. Graph Engine (`lineage_graph_v1`)
-Lineage analysis uses DuckDB's SQL:2023 Property Graph extension (`duckpgq`):
-- Enabled via `SET active_grammar_extensions = ['duckpgq'];`.
+Lineage analysis includes an optional library-level DuckDB SQL:2023 Property Graph helper (`duckpgq` in `lineage_graph_v1`):
+- Enabled in the optional helper via `SET active_grammar_extensions = ['duckpgq'];`.
 - Defines property graph projections over `session_edges` and `security_facts`.
 - **Evidenced-Only Invariant:** Traversal filters strictly on `status = 'evidenced'`. Edges with status `absent`, `truncated`, or `conflict` are ineligible for reachability.
 - **Fixed Traversal Directions:**
@@ -143,7 +147,7 @@ Lineage analysis uses DuckDB's SQL:2023 Property Graph extension (`duckpgq`):
   - Child $\to$ Parent: `return`, `join`.
   - Prior Attempt $\to$ Later Attempt: `retry`.
 - **Hop Ceiling:** Graph walks are bounded by an 8-hop limit to ensure real-time response.
-- **Rust Fallback:** If `duckpgq` is absent, the pure Rust implementation in `crates/dendro-core/src/session_lineage.rs` provides 100% fixture parity.
+- **Active Rust Path (`I24`):** The shipped `I24` entry point (`crates/dendro-core/src/insight_v1/reference/i24_blast_radius.rs`) imports `lineage_graph_v1::i24_blast_radius`, which calls the in-memory Rust walker `lineage_graph_v1::blast_radius` rather than the optional `duckpgq` loader.
 - **Non-Claim:** Structural reachability measures dependency exposure, not inherited security authority.
 
 ### 4.2. Retrieval Subsystem (`retrieval_v1`)
@@ -152,12 +156,12 @@ Consists of three complementary mechanisms:
 2. **Incremental Full-Text Search (`fts`):** Indexes curated diagnostic classes in `_dendro_redacted_diagnostics` via `PRAGMA create_fts_index(..., incremental := 1)`. User text is never indexed.
 3. **DuckLake 1.1 Local Partitions:** Enables exporting immutable, pseudonymized Parquet partitions to a local export directory for cross-fleet analysis without network exposure.
 
-### 4.3. Trusted Daemon (`dendro serve`)
-Dendro provides single-owner concurrency via `dendro serve`:
-- Only `dendro serve` opens the read-write DuckDB connection or embedded `quack` protocol SQL session.
-- Clients connect via local IPC: a Unix domain socket (`0700`) on Linux/macOS or a Named Pipe (private DACL) on Windows.
+### 4.3. Typed IPC Daemon (`dendro serve`)
+Dendro provides a separate, optional typed-IPC boundary via `dendro serve`:
+- When running, `dendro serve` handles typed capability RPC queries as role-token-authenticated JSON over a Unix domain socket (`0700`) on Linux/macOS or a Windows Named Pipe (`\\.\pipe\LOCAL\dendro-quack`), opening its configured DuckDB file for typed reads and appends rather than using native selected storage.
+- Normal CLI `run`/`watch` writes (`main.rs`) use `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms.
 - Unauthenticated loopback TCP is strictly prohibited.
-- Same-user isolation is enforced by typed capability RPC checks rather than ambient process permissions. Client processes cannot execute raw SQL statements.
+- Authorization is enforced by role-token checks (`Cli`, `Tui`, `Http`, `Nao`, `Hook` HMAC-SHA256 tokens) and Unix socket (`0700`) permissions on POSIX rather than OS peer identity. Client processes cannot execute raw SQL statements over IPC.
 
 ### 4.4. Advisory & Pre-flight Engine (`dendro advise`)
 The advisory subsystem evaluates fleet operational health across four core questions:
@@ -213,7 +217,7 @@ Offline semantic materialization has separate scope rules. The domain views `v_m
 
 ## 5. Reference Insights Registry (`I01`–`I25`)
 
-Dendro implements 25 reference insights across all four domains:
+Dendro defines 25 catalog insights (`I01`–`I25`) across five domains (`Model`, `Harness`, `Coordination`, `Environment`, `Security`); Studio calls `evaluate_catalog` (`I01`–`I25`) while CLI/TUI `insights` calls `evaluate` (the 6-entry v0.8.0 reference set):
 
 | ID | Identifier | Domain | Core Meaning |
 |:---|:---|:---|:---|

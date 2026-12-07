@@ -1,0 +1,74 @@
+specification {
+  element actor {
+    style {
+      shape person
+      color sky
+    }
+  }
+
+  element system {
+    style {
+      shape rectangle
+      color slate
+    }
+  }
+
+  element container {
+    style {
+      shape rectangle
+      color blue
+    }
+  }
+
+  element component {
+    style {
+      shape component
+      color indigo
+    }
+  }
+
+  element database {
+    style {
+      shape storage
+      color green
+    }
+  }
+
+  tag shipped {
+    color green
+  }
+
+  tag optional {
+    color amber
+  }
+
+  tag proposed {
+    color muted
+  }
+
+  tag stubbed {
+    color red
+  }
+
+  tag privacy_boundary {
+    color sky
+  }
+
+  relationship sync {
+    line solid
+  }
+
+  relationship async_stream {
+    line dashed
+  }
+
+  relationship ipc {
+    line solid
+    color green
+  }
+
+  relationship proposed_flow {
+    line dotted
+    color muted
+  }
+}
