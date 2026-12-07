@@ -4,6 +4,7 @@ Status: **Canonical vNext Architecture Blueprint**
 Engine: **DuckDB 2.0.0 LTS (`~1.20000.0`, storage version 69)**  
 Product Schema: **Schema 5 (`MIGRATION_V5_TARGET_SCHEMA_VERSION = 5`)**  
 Reference Standard: `DESIGN.md`, `ADDENDUM-DUCKDB2-AND-INTELLIGENCE.md`
+
 LikeC4 Model: [`docs/architecture/likec4/`](architecture/likec4/README.md) (keep in sync alongside ADRs when boundaries, runtime paths, or privacy controls change)
 
 ---
@@ -15,13 +16,13 @@ Dendro is a local-first AI Fleet Intelligence engine written in **Rust**.
 - **Operational Intelligence is the evidence layer:** Dendro measures seats, handoffs, tool loops, token accounting, and delegation graphs across local agent runs.
 - **Fleet Governance stays with the operator:** Dendro computes evidence, advisory diagnostics, and anomaly indicators. It never autonomously alters agent prompts, kills sessions, or modifies execution routing.
 - **Strict Privacy Boundaries:** No user prompts, agent thoughts, response texts, arguments, or secrets (`sk-`, `ghp_`, Bearer tokens) are persisted to DuckDB or exported to dashboards.
-- **Single-Owner Concurrency:** In the current runtime, `dendro run` and `dendro watch` acquire the database lock via `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms. The `dendro serve` daemon provides a separate, optional role-token-authenticated JSON IPC path over its configured DuckDB file; raw SQL injection and unauthenticated network exposure are rejected by design.
+- **Concurrency and Transport:** In the current runtime, `dendro run` and `dendro watch` acquire the database lock via `run_locked_with_manifest`, Studio (`connected_web.rs`) reads `dendro.duckdb` directly via `ReadRequest::open` / `AccessMode::ReadOnly`, and Nao (`extensions.rs`, `semantic.rs`) reads via `ReadRequest` and—when `materialize` runs or `ask` hits an initialized store with supplied scope or a missing/stale cache (unless `--no-refresh` is set)—publishes a replacement selection via staged writes on Windows/Linux (`semantic::refresh_request`) or refreshes directly on other platforms. The `dendro serve` daemon provides a separate, optional role-token-authenticated JSON IPC path over its configured DuckDB file; raw SQL injection and unauthenticated network exposure are rejected by design.
 
 ---
 
-## 2. Four-Domain Architecture & Domain Topology
+## 2. Insight Domains and Platform Integration
 
-Dendro connects execution evidence across five domains. OpenRig integration correlates those records to the operator’s fleet topology (with standalone AgentFlow and Meshloop adapters proposed):
+Dendro organizes insights into five domains. The diagram groups Environment and Security to show their shared host evidence. The separate OpenRig integration correlates records to the operator’s fleet topology.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -60,8 +61,10 @@ Dendro connects execution evidence across five domains. OpenRig integration corr
 1. **Model Domain:** Token accounting (`cache_read`, `cache_write`, `input_uncached`, `output_tokens`, `reasoning`), call frequency, provider pricing tiers, and counterfactual model routing simulation.
 2. **Harness Domain:** Capabilities, tool invocations, loop detection, heterogeneous envelopes via `VARIANT`, and behavioral vortex trajectory analysis.
 3. **Coordination & Lineage Domain:** Inter-agent delegation graphs, queue item lifecycles, wall-clock concurrency, and work acceptance yields.
-4. **Environment & Security Domain:** Host resource footprint (CPU, RSS, disk I/O), sandboxing posture, permission boundaries, credential scrubbing, and security blast radius.
-5. **Platform Integration (OpenRig shipped; AgentFlow, Meshloop proposed):** OpenRig SQLite integration correlates raw harness sessions with orchestrator roles, seats, missions, and queue items, and classifies AgentFlow-format seat evidence; standalone AgentFlow and Meshloop connectors remain proposed.
+4. **Environment Domain:** Host placement, resource footprint (CPU, RSS, disk I/O), and execution effects.
+5. **Security Domain:** Isolation, permission boundaries, and evidenced security blast radius.
+
+OpenRig SQLite integration correlates raw harness sessions with orchestrator roles, seats, missions, and queue items. It also classifies AgentFlow-format seat evidence. Standalone AgentFlow and Meshloop connectors remain proposed.
 
 ---
 
