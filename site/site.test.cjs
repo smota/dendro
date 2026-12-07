@@ -443,6 +443,21 @@ test('vNext insight ids, Nao views, obsidian tokens, and exclusive badges', () =
  }
 });
 
+test('I22 help describes the trajectory analyzer separately from handoff loops', () => {
+ const live = read('dashboards/live-sync.js');
+ const i22 = live.split('trajectory_vortex: {')[1]?.split('schema_drift: {')[0];
+ assert.ok(i22, 'shared I22 help should be registered');
+ assert.match(i22, /three consecutive turns/);
+ assert.match(i22, /cosine distance/);
+ assert.match(i22, /insufficient_sample/);
+ assert.match(i22, /message-metadata proxy/);
+ assert.doesNotMatch(i22, /vortex_loops|prior actor/);
+ assert.match(live, /vortex_loops > 0/);
+ const consoleHtml = read('dashboards/views/trajectory_vortex.html');
+ assert.match(consoleHtml, /By Visual Shape/);
+ assert.doesNotMatch(consoleHtml, /Tripped \/ Looping/);
+});
+
 test('live poll treats JSON null as not live, a non-null object as live, and a later failure as not live', { timeout: 5000 }, async () => {
  function makeClassList() {
   const names = new Set();

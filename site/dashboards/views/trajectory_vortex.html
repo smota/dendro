@@ -170,22 +170,23 @@
             <button type="button" role="tab" id="tab-proof" aria-selected="false" aria-controls="panel-proof" tabindex="-1">Mathematical Formula &amp; Threshold Proof (For Power Users)</button>
           </div>
           <div id="panel-intuition" role="tabpanel" aria-labelledby="tab-intuition">
-            <p>Each session is a moving point in a sketch of what it has been doing. Completed work falls inward, along an emerald or cyan spiral, into the glowing Convergence Core. That core is the Task Resolution Sink: the cluster of sessions that finished without getting stuck on themselves.</p>
-            <p>A vortex session does not fall in. It keeps a rose or amber elliptical orbit. Bigger orbits mean a higher self-transition rate or a larger cosine distance from the cohort. Bigger nodes mean more turns. The orbit is a distance signal. It is not a cause, and it does not stop the agent.</p>
+            <p>Each point represents a session. I22 flags a session when its turn pattern repeats and its overall pattern differs unusually from the reference group.</p>
+            <p>The console draws either a spiral or an orbit. Larger orbits show a stronger visual signal, and larger nodes show more turns. Check the trip result and evidence status for the session. A trip is a signal for the operator to investigate.</p>
             <p>Hover or click a node to freeze the motion and read that session. Use the filter to keep every trajectory, only the orbits, or only the spirals that are still converging.</p>
           </div>
           <div id="panel-proof" role="tabpanel" aria-labelledby="tab-proof" hidden>
             <pre class="concept-formula-box">Analyzer 1.0.0, frozen with the Rust tripwire (the SQL trigger only marks the session dirty):
-  k = 3 consecutive turns
+  k = 3 consecutive turns with nonzero vectors
   self-transition rate = identical consecutive pairs / pairs in the window
   identical = cosine distance ≤ 1e-9
   self-window holds when that rate &gt; 0.5
-  centroid = mean vector of untripped sessions
+  centroid = mean vector of reference sessions without the self-window
   distance threshold = quantile_cont(reference distances, 0.95)
   trip when cosine_distance(session, centroid) &gt; threshold AND the self-window holds
-  cohort minimum = 5 untripped sessions, else status Refused, reason insufficient_sample
+  cohort minimum = 5 usable reference sessions, else status Refused, reason insufficient_sample
   zero vectors are capability_class_other and are not trip fuel
 A trip is a cohort distance signal and not a cause.
+Connected fallback rows use a message-metadata proxy for distance, repetition, and the trip flag.
 
 Console encoding (visual only, not a second analyzer):
   vortex orbit when tripped is true, OR self_transition_rate ≥ 0.5, OR turn_k ≥ 8
@@ -202,7 +203,7 @@ Console encoding (visual only, not a second analyzer):
         <div class="console-head">
           <div>
             <h2>Orbital phase-space attractor</h2>
-            <p id="vortex-status">Sessions spiral into the sink, or keep an orbit when they repeat themselves.</p>
+            <p id="vortex-status">Each session appears as a spiral or an orbit.</p>
           </div>
           <div class="console-seg" id="vortex-filter" role="radiogroup" aria-label="Trajectory filter">
             <button type="button" role="radio" data-filter="all" aria-checked="true">All Trajectories</button>
@@ -261,7 +262,7 @@ Console encoding (visual only, not a second analyzer):
             <button type="button" class="segment-btn rollup-btn active" data-group="all">All Sessions</button>
             <button type="button" class="segment-btn rollup-btn" data-group="harness">By Harness / Tool</button>
             <button type="button" class="segment-btn rollup-btn" data-group="rig">By Workspace / Rig</button>
-            <button type="button" class="segment-btn rollup-btn" data-group="status">By Status / Regime</button>
+            <button type="button" class="segment-btn rollup-btn" data-group="status">By Visual Shape</button>
             <button type="button" class="segment-btn rollup-btn" data-group="date">By Date</button>
           </div>
         </div>
@@ -605,7 +606,7 @@ Console encoding (visual only, not a second analyzer):
       } else if (state.group === 'status') {
         var groups = {};
         rows.forEach(function (row, idx) {
-          var s = (isVortex(row) ? 'Vortex Regime (Tripped / Looping)' : 'Converging Sink');
+          var s = (isVortex(row) ? 'Vortex orbit' : 'Converging spiral');
           if (!groups[s]) groups[s] = [];
           groups[s].push({ row: row, index: idx });
         });
@@ -615,7 +616,7 @@ Console encoding (visual only, not a second analyzer):
           headerTr.className = 'group-header-row';
           var headerTd = document.createElement('td');
           headerTd.colSpan = 8;
-          headerTd.innerHTML = '<strong>Regime: ' + escapeHtml(sName) + '</strong> (' + items.length + ' session' + (items.length === 1 ? '' : 's') + ')';
+          headerTd.innerHTML = '<strong>Visual shape: ' + escapeHtml(sName) + '</strong> (' + items.length + ' session' + (items.length === 1 ? '' : 's') + ')';
           headerTr.appendChild(headerTd);
           tbody.appendChild(headerTr);
           items.forEach(function (it) {
@@ -698,7 +699,7 @@ Console encoding (visual only, not a second analyzer):
         if (dist != null) maxDist = maxDist == null ? dist : Math.max(maxDist, dist);
         if (isTripped(row)) tripped += 1;
       });
-      document.getElementById('live-proof').textContent = 'Live snapshot: ' + rows.length + ' rows · visual orbits ' + orbits + ' · converging ' + (rows.length - orbits) + ' · tripped flag ' + tripped + ' · max self-transition ' + fmt(maxRate, 3) + ' · max cosine distance ' + fmt(maxDist, 3) + '. A short cohort still refuses with insufficient_sample even when a row would draw an orbit.';
+      document.getElementById('live-proof').textContent = 'Live snapshot: ' + rows.length + ' rows · visual orbits ' + orbits + ' · converging ' + (rows.length - orbits) + ' · tripped flag ' + tripped + ' · max self-transition ' + fmt(maxRate, 3) + ' · max cosine distance ' + fmt(maxDist, 3) + '. Check the evidence status separately from the orbit.';
     }
     function paintViz() {
       var layer = document.getElementById('vortex-dynamic');
@@ -755,7 +756,7 @@ Console encoding (visual only, not a second analyzer):
       el('circle', { cx: CX, cy: CY, r: 4.5, fill: '#F4EFE6' }, layer);
       label(layer, 'Convergence Core', { x: CX, y: CY - 40, 'text-anchor': 'middle', fill: '#10b981', 'font-size': 11, 'font-family': 'ui-sans-serif, system-ui, sans-serif' });
       label(layer, 'Task Resolution Sink', { x: CX, y: CY + 50, 'text-anchor': 'middle', fill: '#F4EFE6', 'font-size': 13, 'font-weight': 650, 'font-family': 'ui-sans-serif, system-ui, sans-serif' });
-      var caption = !state.rows.length ? 'No sessions in this snapshot. The sink is the cohort the orbits are measured against.' : (visible.length ? (vortexCount + ' orbit' + (vortexCount === 1 ? '' : 's') + ' · ' + convergeCount + ' converging') : 'Nothing in this filter. The guide spirals are the convergence field, not extra sessions.');
+      var caption = !state.rows.length ? 'No sessions in this snapshot.' : (visible.length ? (vortexCount + ' orbit' + (vortexCount === 1 ? '' : 's') + ' · ' + convergeCount + ' converging') : 'Nothing in this filter. The guide spirals are the convergence field, not extra sessions.');
       document.getElementById('vortex-status').textContent = caption;
       if (state.pinned != null && !passes(state.rows[state.pinned])) state.pinned = null;
       mark();
