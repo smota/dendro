@@ -2111,14 +2111,20 @@ impl AnalyticsStore {
             params![&redacted_source_id, generation],
         )?;
 
+        let is_token = |value: &str, prefix: &str| {
+            value.strip_prefix(prefix).is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        };
         for fact in facts {
-            if !fact.commit_sealed.starts_with("commit:")
-                || crate::privacy::contains_secret(&fact.commit_sealed)
-            {
+            if !is_token(&fact.commit_sealed, "commit:") {
                 anyhow::bail!("git_evidence_facts.commit_sealed must be a sealed commit token");
             }
             for ps in &fact.parent_sealed {
-                if !ps.starts_with("commit:") || crate::privacy::contains_secret(ps) {
+                if !is_token(ps, "commit:") {
                     anyhow::bail!(
                         "git_evidence_facts.parent_sealed must contain sealed commit tokens"
                     );
@@ -2154,15 +2160,13 @@ impl AnalyticsStore {
             }
             match fact.session_match_status.as_str() {
                 SESSION_MATCH_MATCHED => {
-                    if fact
+                    if !fact
                         .native_session
                         .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .is_none()
+                        .is_some_and(|session| is_token(session, "session:"))
                     {
                         anyhow::bail!(
-                            "matched session_match_status requires non-null native_session"
+                            "matched git_evidence_facts requires a sealed native_session token"
                         );
                     }
                 }
@@ -5244,12 +5248,12 @@ mod tests {
         };
         let retired_keys = ["src-1:codex:session:fallback".to_string()];
         let git_fact = crate::GitEvidenceFact {
-            source_key: "src-1:git:commit:1111".into(),
+            source_key: format!("src-1:git:commit:{}", "1".repeat(64)),
             source_id: "src-1".into(),
             harness: "codex".into(),
             canonical_harness: "codex".into(),
-            commit_sealed: "commit:1111".into(),
-            parent_sealed: vec!["commit:2222".into()],
+            commit_sealed: format!("commit:{}", "1".repeat(64)),
+            parent_sealed: vec![format!("commit:{}", "2".repeat(64))],
             merge_status: "observed".into(),
             is_merge: Some(false),
             merge_missing_reason: None,
@@ -5258,7 +5262,7 @@ mod tests {
             observed_at: Some(ts),
             observed_at_status: "observed".into(),
             session_match_status: "matched".into(),
-            native_session: Some("session:real".into()),
+            native_session: Some(format!("session:{}", "3".repeat(64))),
             export_status: "non_exportable".into(),
             pseudonym_key_id: None,
             commit_hmac: None,
@@ -5331,6 +5335,17 @@ mod tests {
         std::fs::copy(&seed_db, &ref_db).unwrap();
         let expected = {
             let store = AnalyticsStore::open_existing(&ref_db, "kid").unwrap();
+            let raw_session_fact = crate::GitEvidenceFact {
+                native_session: Some("ordinary-native-session".into()),
+                ..git_fact.clone()
+            };
+            let raw_session_batch = IngestBatch {
+                git_evidence: std::slice::from_ref(&raw_session_fact),
+                ..make_batch()
+            };
+            let error = store.commit_ingest_batch(&raw_session_batch).unwrap_err();
+            assert!(error.to_string().contains("sealed native_session token"));
+            assert_eq!(full_snapshot(&store), before);
             store.commit_ingest_batch(&make_batch()).unwrap();
             store.checkpoint().unwrap();
             full_snapshot(&store)
