@@ -120,6 +120,7 @@ pub enum IngestBatchStage {
     AfterSessionEdges,
     AfterSecurityFacts,
     AfterSessionFacts,
+    AfterGitEvidence,
     AfterWarnings,
     AfterWatermark,
     BeforeReaderReplacement,
@@ -158,6 +159,8 @@ pub struct IngestBatch<'a> {
     pub security_facts: &'a [SecurityFact],
     pub session_facts: &'a [SessionFact],
     pub retired_fallback_keys: &'a [String],
+    pub git_evidence: &'a [crate::git_evidence::GitEvidenceFact],
+    pub git_coverage: Option<&'a crate::git_evidence::GitEvidenceCoverage>,
     pub warnings: &'a [WarningNote],
     pub reader: Option<&'a ReaderState>,
     pub baseline: Option<&'a FileBaselineAttempt>,
@@ -191,6 +194,8 @@ impl<'a> IngestBatch<'a> {
             security_facts: &[],
             session_facts: &[],
             retired_fallback_keys: &[],
+            git_evidence: &[],
+            git_coverage: None,
             warnings: &[],
             reader: None,
             baseline: None,
@@ -359,6 +364,115 @@ impl AnalyticsStore {
         generation BIGINT NOT NULL
     )";
 
+    /// Historical git evidence derived solely from session records (`MTN-21 / D4c`)
+    /// plus per-source coverage and missingness counters. Additive and idempotent;
+    /// no schema bump. Keyed per source (`source_key VARCHAR PRIMARY KEY`).
+    /// Raw commit SHAs, branch names, and commit messages are never stored.
+    pub(super) const GIT_EVIDENCE_SCHEMA: &'static str =
+        "CREATE TABLE IF NOT EXISTS git_evidence_facts (
+        source_key VARCHAR PRIMARY KEY,
+        source_id VARCHAR NOT NULL,
+        generation BIGINT NOT NULL,
+        harness VARCHAR NOT NULL,
+        canonical_harness VARCHAR NOT NULL,
+        native_session VARCHAR,
+        commit_sealed VARCHAR NOT NULL,
+        parent_sealed VARCHAR NOT NULL DEFAULT '[]',
+        is_merge BOOLEAN,
+        merge_status VARCHAR NOT NULL,
+        merge_missing_reason VARCHAR,
+        on_default_branch BOOLEAN,
+        default_branch_status VARCHAR NOT NULL,
+        observed_at TIMESTAMP,
+        observed_at_status VARCHAR NOT NULL,
+        session_match_status VARCHAR NOT NULL,
+        evidence_source VARCHAR NOT NULL DEFAULT 'local_git_history',
+        export_status VARCHAR NOT NULL DEFAULT 'non_exportable',
+        pseudonym_key_id VARCHAR,
+        commit_hmac VARCHAR,
+        parent_hmacs VARCHAR NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE IF NOT EXISTS git_evidence_coverage (
+        source_id VARCHAR NOT NULL,
+        generation BIGINT NOT NULL,
+        harness VARCHAR NOT NULL,
+        observed BIGINT NOT NULL DEFAULT 0,
+        unresolved_abbreviated BIGINT NOT NULL DEFAULT 0,
+        unverified_object_format BIGINT NOT NULL DEFAULT 0,
+        missing_parents BIGINT NOT NULL DEFAULT 0,
+        ambiguous BIGINT NOT NULL DEFAULT 0,
+        unmatched BIGINT NOT NULL DEFAULT 0,
+        default_branch_not_observed BIGINT NOT NULL DEFAULT 0,
+        unparsed_compound_git_calls BIGINT NOT NULL DEFAULT 0,
+        cat_file_unconfirmed BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (source_id, generation)
+    )";
+
+    fn ensure_git_evidence_schema(conn: &Connection) -> Result<()> {
+        conn.execute_batch(Self::GIT_EVIDENCE_SCHEMA)?;
+        let nullable_opt: Option<String> = conn
+            .query_row(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'git_evidence_coverage' AND column_name = 'unparsed_compound_git_calls'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        match nullable_opt.as_deref() {
+            None => {
+                if conn
+                    .execute_batch(
+                        "ALTER TABLE git_evidence_coverage ADD COLUMN unparsed_compound_git_calls BIGINT NOT NULL DEFAULT 0",
+                    )
+                    .is_err()
+                {
+                    conn.execute_batch(
+                        "ALTER TABLE git_evidence_coverage ADD COLUMN unparsed_compound_git_calls BIGINT DEFAULT 0;
+                         UPDATE git_evidence_coverage SET unparsed_compound_git_calls = 0 WHERE unparsed_compound_git_calls IS NULL;
+                         ALTER TABLE git_evidence_coverage ALTER COLUMN unparsed_compound_git_calls SET NOT NULL",
+                    )?;
+                }
+            }
+            Some("YES") => {
+                conn.execute_batch(
+                    "UPDATE git_evidence_coverage SET unparsed_compound_git_calls = 0 WHERE unparsed_compound_git_calls IS NULL;
+                     ALTER TABLE git_evidence_coverage ALTER COLUMN unparsed_compound_git_calls SET NOT NULL",
+                )?;
+            }
+            _ => {}
+        }
+        let cat_nullable_opt: Option<String> = conn
+            .query_row(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'git_evidence_coverage' AND column_name = 'cat_file_unconfirmed'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        match cat_nullable_opt.as_deref() {
+            None => {
+                if conn
+                    .execute_batch(
+                        "ALTER TABLE git_evidence_coverage ADD COLUMN cat_file_unconfirmed BIGINT NOT NULL DEFAULT 0",
+                    )
+                    .is_err()
+                {
+                    conn.execute_batch(
+                        "ALTER TABLE git_evidence_coverage ADD COLUMN cat_file_unconfirmed BIGINT DEFAULT 0;
+                         UPDATE git_evidence_coverage SET cat_file_unconfirmed = 0 WHERE cat_file_unconfirmed IS NULL;
+                         ALTER TABLE git_evidence_coverage ALTER COLUMN cat_file_unconfirmed SET NOT NULL",
+                    )?;
+                }
+            }
+            Some("YES") => {
+                conn.execute_batch(
+                    "UPDATE git_evidence_coverage SET cat_file_unconfirmed = 0 WHERE cat_file_unconfirmed IS NULL;
+                     ALTER TABLE git_evidence_coverage ALTER COLUMN cat_file_unconfirmed SET NOT NULL",
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) const SEMANTIC_STATE_SCHEMA: &'static str = "CREATE TABLE IF NOT EXISTS dendro_semantic_state (id INTEGER PRIMARY KEY, dirty BOOLEAN NOT NULL); INSERT INTO dendro_semantic_state VALUES (1, TRUE) ON CONFLICT DO NOTHING";
 
     pub(super) fn invalidate_semantic(&self) -> Result<()> {
@@ -486,6 +600,7 @@ impl AnalyticsStore {
         }
         conn.execute_batch(Self::SEMANTIC_STATE_SCHEMA)?;
         conn.execute_batch(Self::SESSION_FACTS_SCHEMA)?;
+        Self::ensure_git_evidence_schema(&conn)?;
         let store = Self {
             conn,
             key_id: key_id.to_string(),
@@ -518,6 +633,7 @@ impl AnalyticsStore {
         conn.execute_batch(openrig_provenance::SCHEMA)?;
         conn.execute_batch(Self::SEMANTIC_STATE_SCHEMA)?;
         conn.execute_batch(Self::SESSION_FACTS_SCHEMA)?;
+        Self::ensure_git_evidence_schema(&conn)?;
         let store = Self {
             conn,
             key_id,
@@ -724,6 +840,7 @@ impl AnalyticsStore {
         self.conn.execute_batch(Self::SESSION_EDGES_SCHEMA)?;
         self.conn.execute_batch(Self::SECURITY_FACTS_SCHEMA)?;
         self.conn.execute_batch(Self::SESSION_FACTS_SCHEMA)?;
+        Self::ensure_git_evidence_schema(&self.conn)?;
         self.conn.execute_batch(openrig_provenance::SCHEMA)?;
         self.conn.execute(
             "INSERT INTO dendro_meta (schema_version, key_id) VALUES (?, ?)",
@@ -922,6 +1039,15 @@ impl AnalyticsStore {
             )?;
         }
         checkpoint(IngestBatchStage::AfterSessionFacts)?;
+        Self::commit_git_evidence_in_tx(
+            tx,
+            batch.source_id,
+            batch.harness,
+            batch.generation,
+            batch.git_evidence,
+            batch.git_coverage,
+        )?;
+        checkpoint(IngestBatchStage::AfterGitEvidence)?;
         if !batch.warnings.is_empty() {
             Self::record_warnings_in_tx(tx, batch.warnings)?;
         }
@@ -1742,6 +1868,8 @@ impl AnalyticsStore {
             "session_edges",
             "security_facts",
             "session_facts",
+            "git_evidence_facts",
+            "git_evidence_coverage",
             "process_identities",
             "process_samples",
             "warnings",
@@ -1960,6 +2088,348 @@ impl AnalyticsStore {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    fn commit_git_evidence_in_tx(
+        tx: &Connection,
+        source_id: &str,
+        harness: &str,
+        generation: i64,
+        facts: &[crate::git_evidence::GitEvidenceFact],
+        coverage: Option<&crate::git_evidence::GitEvidenceCoverage>,
+    ) -> Result<()> {
+        use crate::git_evidence::*;
+        Self::ensure_git_evidence_schema(tx)?;
+        let redacted_source_id = redact(source_id);
+        let redacted_harness = redact(harness);
+        tx.execute(
+            "DELETE FROM git_evidence_facts WHERE source_id = ? AND generation < ?",
+            params![&redacted_source_id, generation],
+        )?;
+        tx.execute(
+            "DELETE FROM git_evidence_coverage WHERE source_id = ? AND generation < ?",
+            params![&redacted_source_id, generation],
+        )?;
+
+        for fact in facts {
+            if !fact.commit_sealed.starts_with("commit:")
+                || crate::privacy::contains_secret(&fact.commit_sealed)
+            {
+                anyhow::bail!("git_evidence_facts.commit_sealed must be a sealed commit token");
+            }
+            for ps in &fact.parent_sealed {
+                if !ps.starts_with("commit:") || crate::privacy::contains_secret(ps) {
+                    anyhow::bail!(
+                        "git_evidence_facts.parent_sealed must contain sealed commit tokens"
+                    );
+                }
+            }
+            match fact.merge_status.as_str() {
+                MERGE_STATUS_OBSERVED => {
+                    if fact.is_merge != Some(fact.parent_sealed.len() > 1)
+                        || fact.merge_missing_reason.is_some()
+                    {
+                        anyhow::bail!("observed merge_status requires matching is_merge and no merge_missing_reason");
+                    }
+                }
+                MERGE_STATUS_NOT_OBSERVED => {
+                    if fact.is_merge.is_some()
+                        || !fact.parent_sealed.is_empty()
+                        || fact.merge_missing_reason.is_none()
+                    {
+                        anyhow::bail!("not_observed merge_status requires NULL is_merge, empty parents, and a reason");
+                    }
+                }
+                _ => anyhow::bail!("invalid git_evidence_facts.merge_status"),
+            }
+            match fact.default_branch_status.as_str() {
+                DEFAULT_BRANCH_STATUS_NOT_OBSERVED => {
+                    if fact.on_default_branch.is_some() {
+                        anyhow::bail!(
+                            "not_observed default_branch_status requires NULL on_default_branch"
+                        );
+                    }
+                }
+                _ => anyhow::bail!("invalid git_evidence_facts.default_branch_status (only not_observed is producible in the MVP)"),
+            }
+            match fact.session_match_status.as_str() {
+                SESSION_MATCH_MATCHED => {
+                    if fact
+                        .native_session
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    {
+                        anyhow::bail!(
+                            "matched session_match_status requires non-null native_session"
+                        );
+                    }
+                }
+                SESSION_MATCH_AMBIGUOUS | SESSION_MATCH_UNMATCHED | SESSION_MATCH_UNKNOWN => {
+                    if fact.native_session.is_some() {
+                        anyhow::bail!(
+                            "non-matched session_match_status requires NULL native_session"
+                        );
+                    }
+                }
+                _ => anyhow::bail!("invalid git_evidence_facts.session_match_status"),
+            }
+            match fact.export_status.as_str() {
+                EXPORT_STATUS_EXPORTABLE => {
+                    if fact.pseudonym_key_id.is_none() || fact.commit_hmac.is_none() {
+                        anyhow::bail!("exportable git_evidence_facts row requires HMAC columns");
+                    }
+                    if fact.merge_status == MERGE_STATUS_OBSERVED
+                        && fact.parent_hmacs.len() != fact.parent_sealed.len()
+                    {
+                        anyhow::bail!("exportable git_evidence_facts row with observed parents requires matching parent_hmacs");
+                    }
+                }
+                EXPORT_STATUS_NON_EXPORTABLE => {
+                    if fact.pseudonym_key_id.is_some()
+                        || fact.commit_hmac.is_some()
+                        || !fact.parent_hmacs.is_empty()
+                    {
+                        anyhow::bail!(
+                            "non_exportable git_evidence_facts row must not carry HMAC columns"
+                        );
+                    }
+                }
+                _ => anyhow::bail!("invalid git_evidence_facts.export_status"),
+            }
+
+            let source_key = redact(&fact.source_key);
+            let canonical_harness = redact(&fact.canonical_harness);
+            let native_session = fact.native_session.as_deref().map(redact);
+            let commit_sealed = redact(&fact.commit_sealed);
+            let parent_sealed_json = serde_json::to_string(&fact.parent_sealed)?;
+            let parent_hmacs_json = serde_json::to_string(&fact.parent_hmacs)?;
+
+            tx.execute(
+                "INSERT INTO git_evidence_facts (
+                    source_key, source_id, generation, harness, canonical_harness,
+                    native_session, commit_sealed, parent_sealed, is_merge, merge_status,
+                    merge_missing_reason, on_default_branch, default_branch_status, observed_at,
+                    observed_at_status, session_match_status, evidence_source, export_status,
+                    pseudonym_key_id, commit_hmac, parent_hmacs
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), ?, ?, ?, ?, ?, ?, ?
+                )
+                ON CONFLICT (source_key) DO UPDATE SET
+                    source_id = excluded.source_id,
+                    generation = excluded.generation,
+                    harness = excluded.harness,
+                    canonical_harness = excluded.canonical_harness,
+                    native_session = excluded.native_session,
+                    commit_sealed = excluded.commit_sealed,
+                    parent_sealed = excluded.parent_sealed,
+                    is_merge = excluded.is_merge,
+                    merge_status = excluded.merge_status,
+                    merge_missing_reason = excluded.merge_missing_reason,
+                    on_default_branch = excluded.on_default_branch,
+                    default_branch_status = excluded.default_branch_status,
+                    observed_at = excluded.observed_at,
+                    observed_at_status = excluded.observed_at_status,
+                    session_match_status = excluded.session_match_status,
+                    evidence_source = excluded.evidence_source,
+                    export_status = excluded.export_status,
+                    pseudonym_key_id = excluded.pseudonym_key_id,
+                    commit_hmac = excluded.commit_hmac,
+                    parent_hmacs = excluded.parent_hmacs",
+                params![
+                    source_key,
+                    &redacted_source_id,
+                    generation,
+                    &redacted_harness,
+                    canonical_harness,
+                    native_session,
+                    commit_sealed,
+                    parent_sealed_json,
+                    fact.is_merge,
+                    fact.merge_status,
+                    fact.merge_missing_reason,
+                    fact.on_default_branch,
+                    fact.default_branch_status,
+                    fact.observed_at.map(|ts| ts.to_rfc3339()),
+                    fact.observed_at_status,
+                    fact.session_match_status,
+                    fact.evidence_source,
+                    fact.export_status,
+                    fact.pseudonym_key_id,
+                    fact.commit_hmac,
+                    parent_hmacs_json,
+                ],
+            )?;
+        }
+
+        if let Some(cov) = coverage {
+            if cov.has_activity() || !facts.is_empty() {
+                tx.execute(
+                    "INSERT INTO git_evidence_coverage (
+                        source_id, generation, harness, observed, unresolved_abbreviated,
+                        unverified_object_format, missing_parents, ambiguous, unmatched,
+                        default_branch_not_observed, unparsed_compound_git_calls,
+                        cat_file_unconfirmed
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (source_id, generation) DO UPDATE SET
+                        harness = excluded.harness,
+                        observed = excluded.observed,
+                        unresolved_abbreviated = excluded.unresolved_abbreviated,
+                        unverified_object_format = excluded.unverified_object_format,
+                        missing_parents = excluded.missing_parents,
+                        ambiguous = excluded.ambiguous,
+                        unmatched = excluded.unmatched,
+                        default_branch_not_observed = excluded.default_branch_not_observed,
+                        unparsed_compound_git_calls = excluded.unparsed_compound_git_calls,
+                        cat_file_unconfirmed = excluded.cat_file_unconfirmed",
+                    params![
+                        &redacted_source_id,
+                        generation,
+                        &redacted_harness,
+                        cov.observed,
+                        cov.unresolved_abbreviated,
+                        cov.unverified_object_format,
+                        cov.missing_parents,
+                        cov.ambiguous,
+                        cov.unmatched,
+                        cov.default_branch_not_observed,
+                        cov.unparsed_compound_git_calls,
+                        cov.cat_file_unconfirmed,
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Load all raw per-source `git_evidence_facts` rows ordered by `source_key`.
+    pub fn load_git_evidence_by_source(&self) -> Result<Vec<crate::git_evidence::GitEvidenceFact>> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'git_evidence_facts'",
+            [],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT source_key, source_id, generation, harness, canonical_harness,
+                    native_session, commit_sealed, parent_sealed, is_merge, merge_status,
+                    merge_missing_reason, on_default_branch, default_branch_status,
+                    CAST(observed_at AS VARCHAR), observed_at_status, session_match_status,
+                    evidence_source, export_status, pseudonym_key_id, commit_hmac, parent_hmacs
+             FROM git_evidence_facts ORDER BY source_key",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let parent_sealed_str: String = row.get(7)?;
+            let observed_at_str: Option<String> = row.get(13)?;
+            let parent_hmacs_str: String = row.get(20)?;
+            Ok(crate::git_evidence::GitEvidenceFact {
+                source_key: row.get(0)?,
+                source_id: row.get(1)?,
+                generation: row.get(2)?,
+                harness: row.get(3)?,
+                canonical_harness: row.get(4)?,
+                native_session: row.get(5)?,
+                commit_sealed: row.get(6)?,
+                parent_sealed: serde_json::from_str(&parent_sealed_str).unwrap_or_default(),
+                is_merge: row.get(8)?,
+                merge_status: row.get(9)?,
+                merge_missing_reason: row.get(10)?,
+                on_default_branch: row.get(11)?,
+                default_branch_status: row.get(12)?,
+                observed_at: observed_at_str.as_deref().and_then(parse_utc_time),
+                observed_at_status: row.get(14)?,
+                session_match_status: row.get(15)?,
+                evidence_source: row.get(16)?,
+                export_status: row.get(17)?,
+                pseudonym_key_id: row.get(18)?,
+                commit_hmac: row.get(19)?,
+                parent_hmacs: serde_json::from_str(&parent_hmacs_str).unwrap_or_default(),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Deterministically derive cross-source `git_evidence` records across all stored sources
+    /// (`one distinct session -> matched`, `>1 -> ambiguous with NULL session`, `0 -> unmatched/unknown`).
+    pub fn load_git_evidence(&self) -> Result<Vec<crate::git_evidence::GitEvidenceFact>> {
+        let per_source = self.load_git_evidence_by_source()?;
+        Ok(crate::git_evidence::resolve_git_evidence_across_sources(
+            &per_source,
+        ))
+    }
+
+    /// Deterministically derive cross-source `git_evidence` records across all stored sources
+    /// using an explicit [`crate::git_evidence::FactExportConfig`].
+    pub fn load_git_evidence_with_config(
+        &self,
+        config: &crate::git_evidence::FactExportConfig,
+    ) -> Result<Vec<crate::git_evidence::GitEvidenceFact>> {
+        let per_source = self.load_git_evidence_by_source()?;
+        Ok(
+            crate::git_evidence::resolve_git_evidence_across_sources_with_config(
+                &per_source,
+                config,
+            ),
+        )
+    }
+
+    /// Load persisted `git_evidence_coverage` rows ordered by `(source_id, generation)`.
+    pub fn load_git_evidence_coverage(
+        &self,
+    ) -> Result<Vec<crate::git_evidence::GitEvidenceCoverage>> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'git_evidence_coverage'",
+            [],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT source_id, generation, harness, observed, unresolved_abbreviated,
+                    unverified_object_format, missing_parents, ambiguous, unmatched,
+                    default_branch_not_observed, COALESCE(unparsed_compound_git_calls, 0),
+                    COALESCE(cat_file_unconfirmed, 0)
+             FROM git_evidence_coverage ORDER BY source_id, generation",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(crate::git_evidence::GitEvidenceCoverage {
+                source_id: row.get(0)?,
+                generation: row.get(1)?,
+                harness: row.get(2)?,
+                observed: row.get(3)?,
+                unresolved_abbreviated: row.get(4)?,
+                unverified_object_format: row.get(5)?,
+                missing_parents: row.get(6)?,
+                ambiguous: row.get(7)?,
+                unmatched: row.get(8)?,
+                default_branch_not_observed: row.get(9)?,
+                unparsed_compound_git_calls: row.get(10)?,
+                cat_file_unconfirmed: row.get(11)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Aggregate `GitEvidenceCoverage` counters across all active sources in the store.
+    pub fn total_git_evidence_coverage(&self) -> Result<crate::git_evidence::GitEvidenceCoverage> {
+        let rows = self.load_git_evidence_coverage()?;
+        let mut total = crate::git_evidence::GitEvidenceCoverage::default();
+        for r in rows {
+            total.observed += r.observed;
+            total.unresolved_abbreviated += r.unresolved_abbreviated;
+            total.unverified_object_format += r.unverified_object_format;
+            total.missing_parents += r.missing_parents;
+            total.ambiguous += r.ambiguous;
+            total.unmatched += r.unmatched;
+            total.default_branch_not_observed += r.default_branch_not_observed;
+            total.unparsed_compound_git_calls += r.unparsed_compound_git_calls;
+            total.cat_file_unconfirmed += r.cat_file_unconfirmed;
+        }
+        Ok(total)
     }
 
     pub fn session_edge_parent(&self, source_key: &str) -> Result<Option<String>> {
@@ -4773,6 +5243,43 @@ mod tests {
             generation: 2,
         };
         let retired_keys = ["src-1:codex:session:fallback".to_string()];
+        let git_fact = crate::GitEvidenceFact {
+            source_key: "src-1:git:commit:1111".into(),
+            source_id: "src-1".into(),
+            harness: "codex".into(),
+            canonical_harness: "codex".into(),
+            commit_sealed: "commit:1111".into(),
+            parent_sealed: vec!["commit:2222".into()],
+            merge_status: "observed".into(),
+            is_merge: Some(false),
+            merge_missing_reason: None,
+            default_branch_status: "not_observed".into(),
+            on_default_branch: None,
+            observed_at: Some(ts),
+            observed_at_status: "observed".into(),
+            session_match_status: "matched".into(),
+            native_session: Some("session:real".into()),
+            export_status: "non_exportable".into(),
+            pseudonym_key_id: None,
+            commit_hmac: None,
+            parent_hmacs: Vec::new(),
+            evidence_source: "rev_parse".into(),
+            generation: 2,
+        };
+        let git_cov = crate::GitEvidenceCoverage {
+            source_id: "src-1".into(),
+            harness: "codex".into(),
+            generation: 2,
+            observed: 1,
+            unresolved_abbreviated: 0,
+            unverified_object_format: 0,
+            missing_parents: 0,
+            ambiguous: 0,
+            unmatched: 0,
+            default_branch_not_observed: 1,
+            unparsed_compound_git_calls: 0,
+            cat_file_unconfirmed: 0,
+        };
         let warning = WarningNote {
             path: "sealed-path".into(),
             line: Some(2),
@@ -4803,6 +5310,8 @@ mod tests {
             security_facts: std::slice::from_ref(&sec),
             session_facts: std::slice::from_ref(&session_fact),
             retired_fallback_keys: &retired_keys,
+            git_evidence: std::slice::from_ref(&git_fact),
+            git_coverage: Some(&git_cov),
             warnings: std::slice::from_ref(&warning),
             reader: Some(&reader),
             baseline: Some(&baseline),
@@ -4840,6 +5349,7 @@ mod tests {
             IngestBatchStage::AfterSessionEdges,
             IngestBatchStage::AfterSecurityFacts,
             IngestBatchStage::AfterSessionFacts,
+            IngestBatchStage::AfterGitEvidence,
             IngestBatchStage::AfterWarnings,
             IngestBatchStage::AfterWatermark,
             IngestBatchStage::BeforeReaderReplacement,
@@ -4897,5 +5407,66 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_evidence_coverage_migration_adds_not_null_unparsed_compound_git_calls() {
+        let store = AnalyticsStore::open_in_memory("kid").unwrap();
+        let is_nullable_create: String = store
+            .conn
+            .query_row(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'git_evidence_coverage' AND column_name = 'unparsed_compound_git_calls'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(is_nullable_create, "NO");
+
+        // Simulate a pre-migration `git_evidence_coverage` table without `unparsed_compound_git_calls`:
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE git_evidence_coverage;
+                 CREATE TABLE git_evidence_coverage (
+                     source_id VARCHAR NOT NULL,
+                     generation BIGINT NOT NULL,
+                     harness VARCHAR NOT NULL,
+                     observed BIGINT NOT NULL DEFAULT 0,
+                     unresolved_abbreviated BIGINT NOT NULL DEFAULT 0,
+                     unverified_object_format BIGINT NOT NULL DEFAULT 0,
+                     missing_parents BIGINT NOT NULL DEFAULT 0,
+                     ambiguous BIGINT NOT NULL DEFAULT 0,
+                     unmatched BIGINT NOT NULL DEFAULT 0,
+                     default_branch_not_observed BIGINT NOT NULL DEFAULT 0,
+                     PRIMARY KEY (source_id, generation)
+                 );
+                 INSERT INTO git_evidence_coverage (source_id, generation, harness, observed) VALUES ('s1', 1, 'claude', 3);",
+            )
+            .unwrap();
+
+        AnalyticsStore::ensure_git_evidence_schema(&store.conn).unwrap();
+        let is_nullable_alter: String = store
+            .conn
+            .query_row(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'git_evidence_coverage' AND column_name = 'unparsed_compound_git_calls'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(is_nullable_alter, "NO");
+        let is_nullable_cat_alter: String = store
+            .conn
+            .query_row(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'git_evidence_coverage' AND column_name = 'cat_file_unconfirmed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(is_nullable_cat_alter, "NO");
+        let cov = store.load_git_evidence_coverage().unwrap();
+        assert_eq!(cov.len(), 1);
+        assert_eq!(cov[0].observed, 3);
+        assert_eq!(cov[0].unparsed_compound_git_calls, 0);
+        assert_eq!(cov[0].cat_file_unconfirmed, 0);
     }
 }
