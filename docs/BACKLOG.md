@@ -339,7 +339,7 @@ Lanes give exclusive write ownership: packages sharing a lane run serially; diff
 | D8 | dendro#140, #141 | S | — | dendro-docs | Ready to start: scope and claim corrections (F1) on the standard path; small docs follow-up to apply S1 wording in the spec/README as a separate work item → claim audit | agy |
 | D9 | dendro NEW | M | — | DU | Ready to start: studio authentication (F11) → unauthorized query denied | codex + claude review |
 
-The shared `fact-export-v1` and `link-id-v1` schemas and test vectors live in `agent-otel-bridge:docs/contracts/fact-export-v1/`; Dendro keeps digest-pinned copies. Session links use `agent.session.link_id` with HMAC-SHA256, purpose/team/epoch-derived keys, a jointly provisioned persistent endpoint namespace, and a closed canonical harness vocabulary. Only identifiable sessions receive a link; synthetic or otherwise unidentifiable sessions stay `unlinked`.
+The shared `fact-export-v1` and `link-id-v1` schemas and test vectors originate in agent-otel-bridge. See [Dendro's contract pins and offline verification](contracts/README.md). Session links use `agent.session.link_id` with HMAC-SHA256, purpose/team/epoch-derived keys, a jointly provisioned persistent endpoint namespace, and a closed canonical harness vocabulary. Only identifiable sessions receive a link; synthetic or otherwise unidentifiable sessions stay `unlinked`.
 
 D4b is a new fact export, not reuse of the F3 aggregate: flat per-table Parquet snapshots, a monotonic snapshot sequence, and an explicit replacement scope. Facts can change within a generation, including outcomes and model attribution. `usage` carries model, effort, and observed USD. D4c exports only fixture-proven historical git evidence from session records, never current HEAD.
 
