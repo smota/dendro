@@ -1632,7 +1632,6 @@ fn extract_record_cwd(value: &Value) -> Option<&str> {
 #[derive(Default)]
 struct ClaudeGitResult<'a> {
     id: &'a str,
-    command: Option<dendro_core::GitCommandInput>,
     text: Option<String>,
     failed: bool,
     conflicted: bool,
@@ -1643,7 +1642,7 @@ impl ClaudeGitResult<'_> {
         self.failed |= failed;
         if let Some(text) = text {
             if let Some(previous) = &self.text {
-                self.conflicted |= previous.trim() != text.trim();
+                self.conflicted |= previous != &text;
             } else {
                 self.text = Some(text);
             }
@@ -1693,6 +1692,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                     let id = block
                         .get("id")
                         .and_then(Value::as_str)
+                        .map(str::trim)
                         .filter(|s| !s.is_empty());
                     if let Some(duplicate) = id.filter(|id| !call_ids.insert(*id)) {
                         claude_git_result(&mut outcomes, &mut slots, duplicate).conflicted = true;
@@ -1713,11 +1713,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                         .and_then(extract_json_output_text);
                     let failed = claude_git_result_failed(block);
                     if let Some(id) = id.filter(|_| text.is_some() || failed) {
-                        let outcome = claude_git_result(&mut outcomes, &mut slots, id);
-                        if outcome.command.is_none() {
-                            outcome.command = command;
-                        }
-                        outcome.add(text, failed);
+                        claude_git_result(&mut outcomes, &mut slots, id).add(text, failed);
                     } else if id.is_none() && (text.is_some() || failed) {
                         unidentified_result = true;
                     }
@@ -1726,6 +1722,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                     if let Some(id) = block
                         .get("tool_use_id")
                         .and_then(Value::as_str)
+                        .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
                         result_ids.insert(id);
@@ -1747,16 +1744,16 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
             .get("tool_use_id")
             .or_else(|| result.get("id"))
             .and_then(Value::as_str)
+            .map(str::trim)
             .filter(|s| !s.is_empty());
-        // The native id-less result belongs to a sole result call only when
-        // there is no competing inline or nested result for a different call.
-        let id = explicit_id.or_else(|| {
-            if !unidentified_result && result_ids.len() == 1 && outcomes.len() == 1 {
-                result_ids.iter().copied().next()
-            } else {
-                None
-            }
-        });
+        // An id-less result can corroborate an otherwise unambiguous call.
+        let sole_id = if !unidentified_result && outcomes.len() == 1 {
+            let id = outcomes[0].id;
+            (result_ids.contains(id) || call_ids.len() == 1).then_some(id)
+        } else {
+            None
+        };
+        let id = explicit_id.or(sole_id);
         if let Some(id) = id {
             claude_git_result(&mut outcomes, &mut slots, id).add(
                 extract_json_output_text(result),
@@ -1773,7 +1770,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         if let Some(text) = result.text {
             scanner.observe_tool_output_input_with_cwd(
                 Some(result.id),
-                result.command.as_ref(),
+                None,
                 raw_session,
                 false,
                 ts,
@@ -1784,7 +1781,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         }
     };
     for result in outcomes {
-        if scanner.is_pending_cat_file(Some(result.id), result.command.as_ref()) {
+        if scanner.is_pending_cat_file(Some(result.id), None) {
             cat_file_outputs.push(result);
         } else {
             observe(scanner, result);
@@ -3865,12 +3862,18 @@ mod tests {
         let result_block = json!({
             "type": "tool_result", "tool_use_id": "rev", "content": commit, "is_error": false
         });
-        for content in [vec![call, result_block], vec![inline_call]] {
+        let explicit = json!({"tool_use_id": "rev", "is_error": false, "interrupted": true});
+        let implicit = json!({"is_error": false, "interrupted": true});
+        for (content, top_result) in [
+            (vec![call, result_block], explicit.clone()),
+            (vec![inline_call.clone()], explicit),
+            (vec![inline_call], implicit),
+        ] {
             let record = json!({
                 "sessionId": "synthetic",
                 "cwd": "/synthetic",
                 "message": {"content": content},
-                "toolUseResult": {"tool_use_id": "rev", "is_error": false, "interrupted": true}
+                "toolUseResult": top_result
             });
             let mut scanner = dendro_core::GitEvidenceScanner::new();
             observe_claude_git_evidence(&record, &mut scanner);
@@ -3897,7 +3900,7 @@ mod tests {
             "input": {"command": "git rev-parse HEAD"}, "output": inline_commit
         });
         for result in [
-            json!({"type": "tool_result", "tool_use_id": "rev", "is_error": true}),
+            json!({"type": "tool_result", "tool_use_id": " rev ", "is_error": true}),
             json!({"type": "tool_result", "tool_use_id": "rev", "content": conflicting_commit}),
         ] {
             let record = json!({
