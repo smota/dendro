@@ -1681,7 +1681,11 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                         .or_else(|| block.get("stdout"))
                         .and_then(extract_json_output_text)
                     {
-                        let is_err = block.get("is_error").and_then(Value::as_bool);
+                        let mut is_err = block.get("is_error").and_then(Value::as_bool);
+                        if id.is_some() && id == top_id {
+                            is_err = is_err.max(top_error);
+                            top_text = None;
+                        }
                         if scanner.is_pending_cat_file(id, cmd.as_ref()) {
                             deferred_cat_file_outputs.push(DeferredCatFileOutput {
                                 id,
@@ -3840,30 +3844,35 @@ mod tests {
     #[test]
     fn claude_interrupted_top_result_cannot_contribute_git_evidence() {
         let commit = "a".repeat(40);
-        let mut scanner = dendro_core::GitEvidenceScanner::new();
-        let record = json!({
-            "sessionId": "synthetic",
-            "cwd": "/synthetic",
-            "message": {"content": [
-                {"type": "tool_use", "id": "rev", "name": "Bash",
-                 "input": {"command": "git rev-parse HEAD"}},
-                {"type": "tool_result", "tool_use_id": "rev",
-                 "content": commit, "is_error": false}
-            ]},
-            "toolUseResult": {"tool_use_id": "rev", "is_error": false, "interrupted": true}
+        let call = json!({"type": "tool_use", "id": "rev", "name": "Bash",
+                         "input": {"command": "git rev-parse HEAD"}});
+        let mut inline_call = call.clone();
+        inline_call["output"] = json!(commit);
+        inline_call["is_error"] = json!(false);
+        let result_block = json!({
+            "type": "tool_result", "tool_use_id": "rev", "content": commit, "is_error": false
         });
-        observe_claude_git_evidence(&record, &mut scanner);
-        let (facts, coverage) = scanner.materialize(
-            "fixture",
-            1,
-            "claude",
-            false,
-            None,
-            &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
-            str::to_string,
-        );
-        assert!(facts.is_empty());
-        assert_eq!(coverage.observed, 0);
+        for content in [vec![call, result_block], vec![inline_call]] {
+            let record = json!({
+                "sessionId": "synthetic",
+                "cwd": "/synthetic",
+                "message": {"content": content},
+                "toolUseResult": {"tool_use_id": "rev", "is_error": false, "interrupted": true}
+            });
+            let mut scanner = dendro_core::GitEvidenceScanner::new();
+            observe_claude_git_evidence(&record, &mut scanner);
+            let (facts, coverage) = scanner.materialize(
+                "fixture",
+                1,
+                "claude",
+                false,
+                None,
+                &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
+                str::to_string,
+            );
+            assert!(facts.is_empty());
+            assert_eq!(coverage.observed, 0);
+        }
     }
 
     #[test]
