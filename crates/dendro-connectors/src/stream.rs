@@ -626,6 +626,9 @@ fn ingest_jsonl_file<F: FnOnce() -> Result<()>>(
     let mut coverage_defect = prior_partial;
     let mut reader_complete = true;
     let mut header_conflict = store.source_has_header_conflict(source_id)?;
+    // Git scans the entire prefix and reconstructs the conflict at its record.
+    // The persistent latch still controls attribution when facts are materialized.
+    let mut git_prefix_header_conflict = false;
     let mut session_facts_by_key = std::collections::BTreeMap::new();
     let mut claude_sessions = HashSet::new();
     if !reset_generation && prefix_end > 0 {
@@ -863,6 +866,7 @@ fn ingest_jsonl_file<F: FnOnce() -> Result<()>>(
                     && conflicting_session(harness, text, &session.raw)
                 {
                     header_conflict = true;
+                    git_prefix_header_conflict = true;
                     if is_new {
                         warnings.push(WarningNote {
                             path: path.display().to_string(),
@@ -877,7 +881,7 @@ fn ingest_jsonl_file<F: FnOnce() -> Result<()>>(
                     harness,
                     &value,
                     file_session.as_ref(),
-                    header_conflict,
+                    git_prefix_header_conflict,
                     &mut git_scanner,
                 );
             }
@@ -1271,7 +1275,7 @@ fn ingest_jsonl_file<F: FnOnce() -> Result<()>>(
             header_conflict,
             tool_key,
             fact_export_config,
-            |raw_s| seal_session(tool_key, harness, raw_s),
+            |raw_s| seal_session_fact(tool_key, harness, raw_s),
         );
         let ingest_batch = dendro_core::IngestBatch {
             source_id,
@@ -1466,11 +1470,7 @@ fn link_and_seal_session(
     let sealed = seal_session(tool_key, harness, raw_session);
     let fact_sealed = match tool_key {
         Some(_) => sealed.clone(),
-        None => dendro_core::seal_identifier(
-            b"dendro-unkeyed-session-fact",
-            &format!("session:{harness}"),
-            raw_session,
-        ),
+        None => seal_session_fact(None, harness, raw_session),
     };
     let fact = dendro_core::SessionFact {
         source_key: format!("{source_id}:{harness}:{fact_sealed}"),
@@ -1483,6 +1483,11 @@ fn link_and_seal_session(
         generation,
     };
     (sealed, fact)
+}
+
+fn seal_session_fact(key: Option<&[u8]>, harness: &str, raw: &str) -> String {
+    let key = key.unwrap_or(b"dendro-unkeyed-session-fact");
+    dendro_core::seal_identifier(key, &format!("session:{harness}"), raw)
 }
 
 fn seal_session(key: Option<&[u8]>, harness: &str, raw: &str) -> String {
@@ -1636,9 +1641,22 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         text: String,
     }
 
-    let mut saw_tool_result_block = false;
+    let top_result = value.get("toolUseResult");
+    let top_id = top_result
+        .and_then(|result| result.get("tool_use_id").or_else(|| result.get("id")))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let top_error = top_result
+        .and_then(|result| result.get("is_error").or_else(|| result.get("interrupted")))
+        .and_then(Value::as_bool);
+    let mut top_text = top_result.and_then(extract_json_output_text);
     let mut deferred_cat_file_outputs: Vec<DeferredCatFileOutput<'_>> = Vec::new();
     if let Some(content) = value.pointer("/message/content").and_then(Value::as_array) {
+        let sole_result = content
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .count()
+            == 1;
         for block in content {
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_use") => {
@@ -1683,20 +1701,20 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                     }
                 }
                 Some("tool_result") => {
-                    saw_tool_result_block = true;
                     let id = block
                         .get("tool_use_id")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty());
                     let is_err = block.get("is_error").and_then(Value::as_bool);
-                    let out_text = block
-                        .get("content")
-                        .and_then(extract_json_output_text)
-                        .or_else(|| {
-                            value
-                                .get("toolUseResult")
-                                .and_then(extract_json_output_text)
-                        });
+                    let same_call =
+                        id.is_some() && (id == top_id || (top_id.is_none() && sole_result));
+                    let block_text = block.get("content").and_then(extract_json_output_text);
+                    let out_text = if same_call {
+                        block_text.or(top_text.take())
+                    } else {
+                        block_text
+                    };
+                    let is_err = is_err.or(if same_call { top_error } else { None });
                     if let Some(text) = out_text {
                         if scanner.is_pending_cat_file(id, None) {
                             deferred_cat_file_outputs.push(DeferredCatFileOutput {
@@ -1724,29 +1742,25 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         }
     }
 
-    if !saw_tool_result_block {
-        if let Some(tool_res) = value.get("toolUseResult") {
-            if let Some(text) = extract_json_output_text(tool_res) {
-                let id = tool_res
-                    .get("tool_use_id")
-                    .or_else(|| tool_res.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                let is_err = tool_res
-                    .get("is_error")
-                    .or_else(|| tool_res.get("interrupted"))
-                    .and_then(Value::as_bool);
-                scanner.observe_tool_output_input_with_cwd(
-                    id,
-                    None,
-                    raw_session,
-                    false,
-                    ts,
-                    is_err,
-                    record_cwd,
-                    &text,
-                );
-            }
+    if let Some((id, text)) = top_id.zip(top_text) {
+        if scanner.is_pending_cat_file(Some(id), None) {
+            deferred_cat_file_outputs.push(DeferredCatFileOutput {
+                id: Some(id),
+                cmd: None,
+                is_err: top_error,
+                text,
+            });
+        } else {
+            scanner.observe_tool_output_input_with_cwd(
+                Some(id),
+                None,
+                raw_session,
+                false,
+                ts,
+                top_error,
+                record_cwd,
+                &text,
+            );
         }
     }
 
@@ -3723,6 +3737,9 @@ mod tests {
     fn claude_same_record_commit_observation_confirms_deferred_cat_file() {
         let commit = "a".repeat(40);
         let tree = "b".repeat(40);
+        let parent = "c".repeat(40);
+        let second_parent = "d".repeat(40);
+        let unrelated = "e".repeat(40);
         let mut scanner = dendro_core::GitEvidenceScanner::new();
         let record = json!({
             "sessionId": "synthetic",
@@ -3731,13 +3748,90 @@ mod tests {
                 {"type": "tool_use", "id": "rev", "name": "Bash",
                  "input": {"command": "git rev-parse HEAD"}},
                 {"type": "tool_use", "id": "cat", "name": "Bash",
-                 "input": {"command": format!("git cat-file -p {commit}")},
-                 "output": format!("tree {tree}\n\nSynthetic commit\n")}
+                 "input": {"command": format!("git cat-file -p {commit}")}},
+                {"type": "tool_use", "id": "other", "name": "Bash",
+                 "input": {"command": "git rev-parse HEAD"}},
+                {"type": "tool_result", "tool_use_id": "other",
+                 "content": format!("{unrelated}\n")},
+                {"type": "tool_result", "tool_use_id": "cat",
+                 "content": format!(
+                    "tree {tree}\nparent {parent}\nparent {second_parent}\nauthor Fixture <fixture@example.invalid> 1 +0000\ncommitter Fixture <fixture@example.invalid> 1 +0000\n\nSynthetic commit\n"
+                 )}
             ]},
             "toolUseResult": {"tool_use_id": "rev", "stdout": format!("{commit}\n")}
         });
         observe_claude_git_evidence(&record, &mut scanner);
-        assert_eq!(scanner.cat_file_unconfirmed(), 0);
+        let (facts, coverage) = scanner.materialize(
+            "fixture",
+            1,
+            "claude",
+            false,
+            None,
+            &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
+            |raw| seal_session_fact(None, "claude", raw),
+        );
+        assert_eq!(coverage.cat_file_unconfirmed, 0);
+        assert_eq!(facts.len(), 2);
+        let row = facts.iter().find(|row| row.is_merge == Some(true)).unwrap();
+        assert_eq!(
+            row.commit_sealed,
+            dendro_core::git_evidence::seal_commit(None, &commit),
+        );
+        assert_eq!(
+            row.parent_sealed,
+            [&parent, &second_parent].map(|id| dendro_core::git_evidence::seal_commit(None, id)),
+        );
+        assert_eq!(
+            row.native_session.as_deref(),
+            Some(seal_session_fact(None, "claude", "synthetic").as_str()),
+        );
+    }
+
+    #[test]
+    fn git_sha256_evidence_converges_on_replay_after_codex_header_conflict() {
+        let scratch = AdmittedTestDir::new("dendro-git-header-conflict");
+        let path = scratch.path().join("codex.jsonl");
+        let store = open_test_analytics(&scratch.path().join("evidence.duckdb"));
+        let commit = "a".repeat(64);
+        let key = b"fixture-tool-key";
+        let header = |id| json!({"type": "session_meta", "payload": {"id": id}});
+        let outcome = |id, command, output| {
+            json!({
+                "type": "event_msg",
+                "cwd": "/synthetic",
+                "payload": {"type": "item_completed", "item": {
+                    "type": "CommandExecution", "id": id, "command": command,
+                    "exit_code": 0, "aggregated_output": output
+                }}
+            })
+        };
+        let records = [
+            header("first"),
+            outcome("format", "git rev-parse --show-object-format", "sha256"),
+            outcome("commit", "git rev-parse HEAD", &commit),
+            header("conflict"),
+        ];
+        let mut lines = records
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        lines.push('\n');
+        fs::write(&path, &lines).unwrap();
+        ingest_jsonl_with_key(&store, "fixture", "codex", &path, Some(key)).unwrap();
+        let first = store.load_git_evidence().unwrap();
+        let first_coverage = store.total_git_evidence_coverage().unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].session_match_status, "ambiguous");
+        assert!(first[0].native_session.is_none());
+        assert_eq!(first_coverage.observed, 1);
+        assert_eq!(first_coverage.unverified_object_format, 0);
+
+        lines.push_str(&format!("{}\n", header("conflict")));
+        fs::write(&path, &lines).unwrap();
+        ingest_jsonl_with_key(&store, "fixture", "codex", &path, Some(key)).unwrap();
+        assert_eq!(store.load_git_evidence().unwrap(), first);
+        assert_eq!(store.total_git_evidence_coverage().unwrap(), first_coverage);
     }
 
     #[test]
