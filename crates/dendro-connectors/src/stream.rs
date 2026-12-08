@@ -1696,6 +1696,12 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                         .filter(|s| !s.is_empty());
                     if let Some(duplicate) = id.filter(|id| !call_ids.insert(*id)) {
                         claude_git_result(&mut outcomes, &mut slots, duplicate).conflicted = true;
+                        scanner.observe_tool_call_input_with_context(
+                            Some(duplicate),
+                            None,
+                            None,
+                            None,
+                        );
                         continue;
                     }
                     let name = block.get("name").and_then(Value::as_str);
@@ -3922,6 +3928,41 @@ mod tests {
             assert!(facts.is_empty());
             assert_eq!(coverage.observed, 0);
         }
+    }
+
+    #[test]
+    fn claude_duplicate_call_identity_stays_ambiguous_for_a_later_result() {
+        let calls = json!({
+            "sessionId": "synthetic",
+            "cwd": "/synthetic",
+            "message": {"content": [
+                {"type": "tool_use", "id": "rev", "name": "Bash",
+                 "input": {"command": "git rev-parse HEAD"}},
+                {"type": "tool_use", "id": " rev ", "name": "Bash",
+                 "input": {"command": "git rev-parse --show-object-format"}}
+            ]}
+        });
+        let result = json!({
+            "sessionId": "synthetic",
+            "cwd": "/synthetic",
+            "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "rev", "content": "a".repeat(40)}
+            ]}
+        });
+        let mut scanner = dendro_core::GitEvidenceScanner::new();
+        observe_claude_git_evidence(&calls, &mut scanner);
+        observe_claude_git_evidence(&result, &mut scanner);
+        let (facts, coverage) = scanner.materialize(
+            "fixture",
+            1,
+            "claude",
+            false,
+            None,
+            &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
+            str::to_string,
+        );
+        assert!(facts.is_empty());
+        assert_eq!(coverage.observed, 0);
     }
 
     #[test]
