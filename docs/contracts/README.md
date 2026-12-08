@@ -8,15 +8,15 @@ candidate status text. The merge commit and digests identify the adopted bytes.
 
 | Pin | SHA-256 |
 | --- | --- |
-| Fact bundle (`SHA256SUMS`) | `5ab107692556a5aea269ad531900a0901d70a84b514b11852af96cfe20586a5c` |
+| Contract digest (`SHA256SUMS`) | `5ab107692556a5aea269ad531900a0901d70a84b514b11852af96cfe20586a5c` |
 | Canonical schema | `ff9f783d4f96d405ebc26977854a126c96f33f06cf6c06ab41415b11e9225a7d` |
 
 The [fact bundle](fact-export-v1/) contains the snapshot specification, seven
 table schemas, 30 replay vectors, digest inventories, and the upstream Python
-checker. All files come from Git blobs at the pinned commit. The
+checker. The vendored `fact-export-v1/` files come from Git blobs at the pinned commit. The
 [Apache-2.0 license](fact-export-v1/LICENSE) comes from the source repository
 root at that commit. The separately pinned [C1a contract](link-id-v1/SPEC.md)
-defines session link IDs and includes its own vectors.
+defines session link IDs, digests, and vectors.
 
 ## Verify the fact bundle offline
 
