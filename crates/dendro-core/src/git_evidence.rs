@@ -659,6 +659,17 @@ pub fn seal_commit(tool_key: Option<&[u8]>, canonical_sha: &str) -> String {
     )
 }
 
+/// Derive an opaque local D4c session token for a qualified harness identity.
+/// The scanner compares nonblank identities after trimming surrounding whitespace.
+#[must_use]
+pub fn seal_git_session(tool_key: &[u8], harness: &str, native_session: &str) -> String {
+    let domain = format!("git_evidence_session:{harness}");
+    format!(
+        "session:{}",
+        crate::privacy::hmac_domain(tool_key, &domain, native_session.trim())
+    )
+}
+
 /// Returns `true` if `s` is a canonical full lowercase hex git commit SHA:
 /// either 40 lowercase hex chars (SHA-1) or 64 lowercase hex chars (SHA-256).
 #[must_use]

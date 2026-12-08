@@ -1275,7 +1275,12 @@ fn ingest_jsonl_file<F: FnOnce() -> Result<()>>(
             header_conflict,
             tool_key,
             fact_export_config,
-            |raw_s| seal_session_fact(tool_key, harness, raw_s),
+            |raw_s| {
+                tool_key
+                    .filter(|key| !key.is_empty())
+                    .map(|key| dendro_core::git_evidence::seal_git_session(key, harness, raw_s))
+                    .unwrap_or_default()
+            },
         );
         let ingest_batch = dendro_core::IngestBatch {
             source_id,
@@ -1470,7 +1475,11 @@ fn link_and_seal_session(
     let sealed = seal_session(tool_key, harness, raw_session);
     let fact_sealed = match tool_key {
         Some(_) => sealed.clone(),
-        None => seal_session_fact(None, harness, raw_session),
+        None => dendro_core::seal_identifier(
+            b"dendro-unkeyed-session-fact",
+            &format!("session:{harness}"),
+            raw_session,
+        ),
     };
     let fact = dendro_core::SessionFact {
         source_key: format!("{source_id}:{harness}:{fact_sealed}"),
@@ -1483,11 +1492,6 @@ fn link_and_seal_session(
         generation,
     };
     (sealed, fact)
-}
-
-fn seal_session_fact(key: Option<&[u8]>, harness: &str, raw: &str) -> String {
-    let key = key.unwrap_or(b"dendro-unkeyed-session-fact");
-    dendro_core::seal_identifier(key, &format!("session:{harness}"), raw)
 }
 
 fn seal_session(key: Option<&[u8]>, harness: &str, raw: &str) -> String {
@@ -3775,7 +3779,7 @@ mod tests {
             false,
             None,
             &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
-            |raw| seal_session_fact(None, "claude", raw),
+            |raw| dendro_core::git_evidence::seal_git_session(b"fixture", "claude", raw),
         );
         assert_eq!(coverage.cat_file_unconfirmed, 0);
         assert_eq!(facts.len(), 2);
@@ -3790,7 +3794,10 @@ mod tests {
         );
         assert_eq!(
             row.native_session.as_deref(),
-            Some(seal_session_fact(None, "claude", "synthetic").as_str()),
+            Some(
+                dendro_core::git_evidence::seal_git_session(b"fixture", "claude", "synthetic")
+                    .as_str()
+            ),
         );
     }
 
@@ -9669,8 +9676,12 @@ mod d4c_git_bridge_tests {
         assert_eq!(claude_row.session_match_status, "matched");
         assert_eq!(
             claude_row.native_session.as_deref(),
-            Some(seal_session(Some(tool_key), "claude", "claude-s1").as_str())
+            Some(
+                dendro_core::git_evidence::seal_git_session(tool_key, "claude", "claude-s1")
+                    .as_str()
+            )
         );
+        assert_ne!(claude_row.native_session.as_deref(), Some("claude-s1"));
         assert_eq!(
             claude_row.observed_at,
             Some(
@@ -9705,6 +9716,13 @@ mod d4c_git_bridge_tests {
             codex_row.commit_hmac.as_deref(),
             Some(independent_commit_256.as_str())
         );
+
+        let unkeyed = open_test_analytics(&dir.join("unkeyed.duckdb"));
+        ingest_jsonl_with_key(&unkeyed, "fixture-source-a", "claude", &claude_file, None).unwrap();
+        let unkeyed_rows = unkeyed.load_git_evidence_by_source().unwrap();
+        assert_eq!(unkeyed_rows.len(), 1);
+        assert_eq!(unkeyed_rows[0].session_match_status, "unmatched");
+        assert!(unkeyed_rows[0].native_session.is_none());
     }
 
     #[test]
@@ -10135,7 +10153,7 @@ mod d4c_git_bridge_tests {
         assert_eq!(row_x.session_match_status, "matched");
         assert_eq!(
             row_x.native_session.as_deref(),
-            Some(seal_session(Some(tool_key), "claude", "S2").as_str())
+            Some(dendro_core::git_evidence::seal_git_session(tool_key, "claude", "S2").as_str())
         );
     }
 
