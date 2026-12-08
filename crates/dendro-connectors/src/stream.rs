@@ -1629,6 +1629,49 @@ fn extract_record_cwd(value: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+#[derive(Default)]
+struct ClaudeGitResult<'a> {
+    id: &'a str,
+    command: Option<dendro_core::GitCommandInput>,
+    text: Option<String>,
+    failed: bool,
+    conflicting_text: bool,
+}
+
+impl ClaudeGitResult<'_> {
+    fn add(&mut self, text: Option<String>, failed: bool) {
+        self.failed |= failed;
+        if let Some(text) = text {
+            if let Some(previous) = &self.text {
+                self.conflicting_text |= previous.trim() != text.trim();
+            } else {
+                self.text = Some(text);
+            }
+        }
+    }
+}
+
+fn claude_git_result<'a, 'b>(
+    outcomes: &'b mut Vec<ClaudeGitResult<'a>>,
+    slots: &mut std::collections::HashMap<&'a str, usize>,
+    id: &'a str,
+) -> &'b mut ClaudeGitResult<'a> {
+    let slot = slots.entry(id).or_insert_with(|| {
+        outcomes.push(ClaudeGitResult {
+            id,
+            ..Default::default()
+        });
+        outcomes.len() - 1
+    });
+    &mut outcomes[*slot]
+}
+
+fn claude_git_result_failed(value: &Value) -> bool {
+    ["is_error", "interrupted"]
+        .into_iter()
+        .any(|field| value.get(field).and_then(Value::as_bool) == Some(true))
+}
+
 fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvidenceScanner) {
     let raw_session = value
         .get("sessionId")
@@ -1637,33 +1680,11 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         .filter(|s| !s.is_empty());
     let ts = timestamp_of(value);
     let record_cwd = extract_record_cwd(value);
+    let mut outcomes = Vec::new();
+    let mut slots = std::collections::HashMap::new();
+    let mut result_ids = HashSet::new();
 
-    struct DeferredCatFileOutput<'a> {
-        id: Option<&'a str>,
-        cmd: Option<dendro_core::GitCommandInput>,
-        is_err: Option<bool>,
-        text: String,
-    }
-
-    let top_result = value.get("toolUseResult");
-    let top_id = top_result
-        .and_then(|result| result.get("tool_use_id").or_else(|| result.get("id")))
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
-    let top_error = top_result.and_then(|result| {
-        ["is_error", "interrupted"]
-            .into_iter()
-            .filter_map(|field| result.get(field).and_then(Value::as_bool))
-            .max()
-    });
-    let mut top_text = top_result.and_then(extract_json_output_text);
-    let mut deferred_cat_file_outputs: Vec<DeferredCatFileOutput<'_>> = Vec::new();
     if let Some(content) = value.pointer("/message/content").and_then(Value::as_array) {
-        let sole_result = content
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-            .count()
-            == 1;
         for block in content {
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_use") => {
@@ -1673,79 +1694,37 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                         .filter(|s| !s.is_empty());
                     let name = block.get("name").and_then(Value::as_str);
                     let input_val = block.get("input").or_else(|| block.get("arguments"));
-                    let cmd = input_val.and_then(extract_json_command_input);
+                    let command = input_val.and_then(extract_json_command_input);
                     scanner.observe_tool_call_input_with_context(
                         id,
                         name,
-                        cmd.as_ref(),
+                        command.as_ref(),
                         record_cwd,
                     );
-                    if let Some(inline_out) = block
+                    let text = block
                         .get("output")
                         .or_else(|| block.get("stdout"))
-                        .and_then(extract_json_output_text)
-                    {
-                        let mut is_err = block.get("is_error").and_then(Value::as_bool);
-                        if id.is_some() && id == top_id {
-                            is_err = is_err.max(top_error);
-                            top_text = None;
+                        .and_then(extract_json_output_text);
+                    let failed = claude_git_result_failed(block);
+                    if let Some(id) = id.filter(|_| text.is_some() || failed) {
+                        let outcome = claude_git_result(&mut outcomes, &mut slots, id);
+                        if outcome.command.is_none() {
+                            outcome.command = command;
                         }
-                        if scanner.is_pending_cat_file(id, cmd.as_ref()) {
-                            deferred_cat_file_outputs.push(DeferredCatFileOutput {
-                                id,
-                                cmd,
-                                is_err,
-                                text: inline_out,
-                            });
-                        } else {
-                            scanner.observe_tool_output_input_with_cwd(
-                                id,
-                                cmd.as_ref(),
-                                raw_session,
-                                false,
-                                ts,
-                                is_err,
-                                record_cwd,
-                                &inline_out,
-                            );
-                        }
+                        outcome.add(text, failed);
                     }
                 }
                 Some("tool_result") => {
-                    let id = block
+                    if let Some(id) = block
                         .get("tool_use_id")
                         .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let is_err = block.get("is_error").and_then(Value::as_bool);
-                    let same_call =
-                        id.is_some() && (id == top_id || (top_id.is_none() && sole_result));
-                    let block_text = block.get("content").and_then(extract_json_output_text);
-                    let out_text = if same_call {
-                        block_text.or(top_text.take())
-                    } else {
-                        block_text
-                    };
-                    let is_err = is_err.max(if same_call { top_error } else { None });
-                    if let Some(text) = out_text {
-                        if scanner.is_pending_cat_file(id, None) {
-                            deferred_cat_file_outputs.push(DeferredCatFileOutput {
-                                id,
-                                cmd: None,
-                                is_err,
-                                text,
-                            });
-                        } else {
-                            scanner.observe_tool_output_input_with_cwd(
-                                id,
-                                None,
-                                raw_session,
-                                false,
-                                ts,
-                                is_err,
-                                record_cwd,
-                                &text,
-                            );
-                        }
+                        .filter(|s| !s.is_empty())
+                    {
+                        result_ids.insert(id);
+                        claude_git_result(&mut outcomes, &mut slots, id).add(
+                            block.get("content").and_then(extract_json_output_text),
+                            claude_git_result_failed(block),
+                        );
                     }
                 }
                 _ => {}
@@ -1753,39 +1732,56 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         }
     }
 
-    if let Some((id, text)) = top_id.zip(top_text) {
-        if scanner.is_pending_cat_file(Some(id), None) {
-            deferred_cat_file_outputs.push(DeferredCatFileOutput {
-                id: Some(id),
-                cmd: None,
-                is_err: top_error,
-                text,
-            });
-        } else {
-            scanner.observe_tool_output_input_with_cwd(
-                Some(id),
-                None,
-                raw_session,
-                false,
-                ts,
-                top_error,
-                record_cwd,
-                &text,
+    if let Some(result) = value.get("toolUseResult") {
+        let explicit_id = result
+            .get("tool_use_id")
+            .or_else(|| result.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        // The native id-less result belongs to a sole result call only when
+        // there is no competing inline or nested result for a different call.
+        let id = explicit_id.or_else(|| {
+            if result_ids.len() == 1 && outcomes.len() == 1 {
+                result_ids.iter().copied().next()
+            } else {
+                None
+            }
+        });
+        if let Some(id) = id {
+            claude_git_result(&mut outcomes, &mut slots, id).add(
+                extract_json_output_text(result),
+                claude_git_result_failed(result),
             );
         }
     }
 
-    for item in deferred_cat_file_outputs {
-        scanner.observe_tool_output_input_with_cwd(
-            item.id,
-            item.cmd.as_ref(),
-            raw_session,
-            false,
-            ts,
-            item.is_err,
-            record_cwd,
-            &item.text,
-        );
+    let mut cat_file_outputs = Vec::new();
+    let observe = |scanner: &mut dendro_core::GitEvidenceScanner, result: ClaudeGitResult<'_>| {
+        if result.failed || result.conflicting_text {
+            return;
+        }
+        if let Some(text) = result.text {
+            scanner.observe_tool_output_input_with_cwd(
+                Some(result.id),
+                result.command.as_ref(),
+                raw_session,
+                false,
+                ts,
+                None,
+                record_cwd,
+                &text,
+            );
+        }
+    };
+    for result in outcomes {
+        if scanner.is_pending_cat_file(Some(result.id), result.command.as_ref()) {
+            cat_file_outputs.push(result);
+        } else {
+            observe(scanner, result);
+        }
+    }
+    for result in cat_file_outputs {
+        observe(scanner, result);
     }
 }
 
@@ -3865,6 +3861,39 @@ mod tests {
                 "cwd": "/synthetic",
                 "message": {"content": content},
                 "toolUseResult": {"tool_use_id": "rev", "is_error": false, "interrupted": true}
+            });
+            let mut scanner = dendro_core::GitEvidenceScanner::new();
+            observe_claude_git_evidence(&record, &mut scanner);
+            let (facts, coverage) = scanner.materialize(
+                "fixture",
+                1,
+                "claude",
+                false,
+                None,
+                &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
+                str::to_string,
+            );
+            assert!(facts.is_empty());
+            assert_eq!(coverage.observed, 0);
+        }
+    }
+
+    #[test]
+    fn claude_competing_reports_for_one_call_fail_closed() {
+        let inline_commit = "a".repeat(40);
+        let conflicting_commit = "b".repeat(40);
+        let inline_call = json!({
+            "type": "tool_use", "id": "rev", "name": "Bash",
+            "input": {"command": "git rev-parse HEAD"}, "output": inline_commit
+        });
+        for result in [
+            json!({"type": "tool_result", "tool_use_id": "rev", "is_error": true}),
+            json!({"type": "tool_result", "tool_use_id": "rev", "content": conflicting_commit}),
+        ] {
+            let record = json!({
+                "sessionId": "synthetic",
+                "cwd": "/synthetic",
+                "message": {"content": [inline_call, result]}
             });
             let mut scanner = dendro_core::GitEvidenceScanner::new();
             observe_claude_git_evidence(&record, &mut scanner);
