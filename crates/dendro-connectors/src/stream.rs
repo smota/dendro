@@ -1635,7 +1635,7 @@ struct ClaudeGitResult<'a> {
     command: Option<dendro_core::GitCommandInput>,
     text: Option<String>,
     failed: bool,
-    conflicting_text: bool,
+    conflicted: bool,
 }
 
 impl ClaudeGitResult<'_> {
@@ -1643,7 +1643,7 @@ impl ClaudeGitResult<'_> {
         self.failed |= failed;
         if let Some(text) = text {
             if let Some(previous) = &self.text {
-                self.conflicting_text |= previous.trim() != text.trim();
+                self.conflicted |= previous.trim() != text.trim();
             } else {
                 self.text = Some(text);
             }
@@ -1682,7 +1682,9 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
     let record_cwd = extract_record_cwd(value);
     let mut outcomes = Vec::new();
     let mut slots = std::collections::HashMap::new();
+    let mut call_ids = HashSet::new();
     let mut result_ids = HashSet::new();
+    let mut unidentified_result = false;
 
     if let Some(content) = value.pointer("/message/content").and_then(Value::as_array) {
         for block in content {
@@ -1692,6 +1694,10 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                         .get("id")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty());
+                    if let Some(duplicate) = id.filter(|id| !call_ids.insert(*id)) {
+                        claude_git_result(&mut outcomes, &mut slots, duplicate).conflicted = true;
+                        continue;
+                    }
                     let name = block.get("name").and_then(Value::as_str);
                     let input_val = block.get("input").or_else(|| block.get("arguments"));
                     let command = input_val.and_then(extract_json_command_input);
@@ -1712,6 +1718,8 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                             outcome.command = command;
                         }
                         outcome.add(text, failed);
+                    } else if id.is_none() && (text.is_some() || failed) {
+                        unidentified_result = true;
                     }
                 }
                 Some("tool_result") => {
@@ -1725,6 +1733,8 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                             block.get("content").and_then(extract_json_output_text),
                             claude_git_result_failed(block),
                         );
+                    } else {
+                        unidentified_result = true;
                     }
                 }
                 _ => {}
@@ -1741,7 +1751,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         // The native id-less result belongs to a sole result call only when
         // there is no competing inline or nested result for a different call.
         let id = explicit_id.or_else(|| {
-            if result_ids.len() == 1 && outcomes.len() == 1 {
+            if !unidentified_result && result_ids.len() == 1 && outcomes.len() == 1 {
                 result_ids.iter().copied().next()
             } else {
                 None
@@ -1757,7 +1767,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
 
     let mut cat_file_outputs = Vec::new();
     let observe = |scanner: &mut dendro_core::GitEvidenceScanner, result: ClaudeGitResult<'_>| {
-        if result.failed || result.conflicting_text {
+        if result.failed || result.conflicted {
             return;
         }
         if let Some(text) = result.text {
