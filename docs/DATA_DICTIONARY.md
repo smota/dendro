@@ -381,11 +381,122 @@ CREATE TABLE IF NOT EXISTS session_facts (
 - **Pre-D3 Databases & Downstream Export (`D4b`):** `session_facts` is new in D3. Opening a pre-D3 database adds `session_facts` without touching existing tables. Pre-D3 sessions have no row in `session_facts` (`NULL` when joined = *"not computed; full rebuild computes it"*). Downstream export (`D4b`) **MUST** treat a missing `session_facts` row or `NULL` link as `'unlinked'`. See [`docs/link-id-config.md`](link-id-config.md) for endpoint configuration.
 
 ### 3.14. Per-Batch Atomicity, Watermarks & Replay Guarantee (`MTN-20 / D4a`)
-- **Single-Transaction Batch Commit (`AnalyticsStore::commit_ingest_batch`):** For every per-file ingestion batch across native harness streams (`stream.rs`) and export connectors (`exports.rs`), all emitted fact families (`file_source_baselines`, `codex_counters`, `usage_facts`, `tool_facts`, `message_facts`, `skill_facts`, `session_edges`, `security_facts`, `session_facts` + fallback retirements, `warnings`) and the covering `source_files` watermark + `dendro-internal:reader:<source_id>:<generation>` checkpoint commit atomically in one DuckDB transaction. OpenRig per-snapshot ingestion (`ingest_openrig` in `ingest.rs`) likewise commits `openrig_row_records`, `mutable_source_disclosures`, OpenRig fact tables, and the `source_files` revision watermark in one transaction via `with_openrig_fact_batch` + `commit_ingest_batch`.
+- **Single-Transaction Batch Commit (`AnalyticsStore::commit_ingest_batch`):** For every per-file ingestion batch across native harness streams (`stream.rs`) and export connectors (`exports.rs`), all emitted fact families (`file_source_baselines`, `codex_counters`, `usage_facts`, `tool_facts`, `message_facts`, `skill_facts`, `session_edges`, `security_facts`, `session_facts` + fallback retirements, `git_evidence_facts` + `git_evidence_coverage`, `warnings`) and the covering `source_files` watermark + `dendro-internal:reader:<source_id>:<generation>` checkpoint commit atomically in one DuckDB transaction. OpenRig per-snapshot ingestion (`ingest_openrig` in `ingest.rs`) likewise commits `openrig_row_records`, `mutable_source_disclosures`, OpenRig fact tables, and the `source_files` revision watermark in one transaction via `with_openrig_fact_batch` + `commit_ingest_batch`.
 - **Stage-and-Insert Appenders:** Inside the transaction, `usage_facts` and `tool_facts` bulk-load into connection-scoped temporary tables (`usage_stage`, `tool_stage`) whose creation (`CREATE TEMP TABLE`) and drop (`DROP TABLE`) are transactional inside `tx`, populated via `tx.appender(...)`, and merge via `INSERT INTO ... SELECT ... ON CONFLICT (source_key) DO NOTHING` before dropping the staging table. This retains typed appender throughput and the 1 GB connection memory ceiling while ensuring uncommitted rows and staging tables roll back if the transaction aborts.
-- **Per-Batch `session_facts` & `native_session` Durability:** Every committed batch persists all facts derived from the lines covered by its watermark, including `session_facts` observed up to that watermark, the sticky `header_conflict` latch, `retired_fallback_keys`, and `source_files.native_session` / the reader-marker session (written on every batch once known from batch 1, never overwritten with `NULL` or `''` on single-session sources). Intermediate multi-batch states are safe because each committed state reflects the exact lines covered by its watermark, and a later header conflict can only flip a session row from linked to `'unlinked'` (never the reverse), enforced by the D3 sticky-conflict upsert. On resume, in-memory per-pass session state (`header_conflict` and existing session rows for `source_id`) is seeded from the store so a resumed pass converges to the exact same final state as an uninterrupted pass.
+- **Per-Batch `session_facts` & `native_session` Durability:** Every committed batch persists all facts derived from the lines covered by its watermark, including `session_facts` observed up to that watermark, the sticky `header_conflict` latch, `retired_fallback_keys`, `git_evidence_facts` / `git_evidence_coverage` (`IngestBatchStage::AfterGitEvidence`), and `source_files.native_session` / the reader-marker session (written on every batch once known from batch 1, never overwritten with `NULL` or `''` on single-session sources). Intermediate multi-batch states are safe because each committed state reflects the exact lines covered by its watermark, and a later header conflict can only flip a session row from linked to `'unlinked'` (never the reverse), enforced by the D3 sticky-conflict upsert. On resume, in-memory per-pass session state (`header_conflict` and existing session rows for `source_id`) is seeded from the store so a resumed pass converges to the exact same final state as an uninterrupted pass.
 - **Intentional Separate Writers:** Staged discovery and unreadable-file warnings (`source <name> missing`, `native_entry_unreadable`, `native_file_unreadable`, `export_discovery_failed`), export refusal warnings (`ExportRefused`), live watch process samples (`AnalyticsStore::commit_process_samples`), and post-loop OpenRig seat-lifetime replacement (`AnalyticsStore::replace_seat_bounds`) operate outside per-file batch watermarks in their own bounded transactions.
 - **Deterministic Crash Replay:** If any write stage or `BeforeCommit` fails, the transaction rolls back completely, leaving `source_files` and all fact/warning tables unchanged for that batch. Re-running ingestion from the preserved watermark converges to the exact same row set and content as an uninterrupted run.
+
+### 3.15. `git_evidence_facts` & `git_evidence_coverage` (`fact-export-v1` Historical Git Bridge, `MTN-21 / D4c`)
+Historical git provenance and missingness facts derived strictly from ingested session records (`claude`, `codex`, `pi`, `grok`), without opening any `.git` repository, spawning `git` processes, performing network lookups, or parsing shell syntax.
+
+```sql
+CREATE TABLE IF NOT EXISTS git_evidence_facts (
+    source_key VARCHAR PRIMARY KEY,
+    source_id VARCHAR NOT NULL,
+    generation BIGINT NOT NULL,
+    harness VARCHAR NOT NULL,
+    canonical_harness VARCHAR NOT NULL,
+    native_session VARCHAR,
+    commit_sealed VARCHAR NOT NULL,
+    parent_sealed VARCHAR NOT NULL DEFAULT '[]',
+    is_merge BOOLEAN,
+    merge_status VARCHAR NOT NULL,
+    merge_missing_reason VARCHAR,
+    on_default_branch BOOLEAN,
+    default_branch_status VARCHAR NOT NULL,
+    observed_at TIMESTAMP,
+    observed_at_status VARCHAR NOT NULL,
+    session_match_status VARCHAR NOT NULL,
+    evidence_source VARCHAR NOT NULL DEFAULT 'local_git_history',
+    export_status VARCHAR NOT NULL DEFAULT 'non_exportable',
+    pseudonym_key_id VARCHAR,
+    commit_hmac VARCHAR,
+    parent_hmacs VARCHAR NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS git_evidence_coverage (
+    source_id VARCHAR NOT NULL,
+    generation BIGINT NOT NULL,
+    harness VARCHAR NOT NULL,
+    observed BIGINT NOT NULL DEFAULT 0,
+    unresolved_abbreviated BIGINT NOT NULL DEFAULT 0,
+    unverified_object_format BIGINT NOT NULL DEFAULT 0,
+    missing_parents BIGINT NOT NULL DEFAULT 0,
+    ambiguous BIGINT NOT NULL DEFAULT 0,
+    unmatched BIGINT NOT NULL DEFAULT 0,
+    default_branch_not_observed BIGINT NOT NULL DEFAULT 0,
+    unparsed_compound_git_calls BIGINT NOT NULL DEFAULT 0,
+    cat_file_unconfirmed BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_id, generation)
+);
+-- Pre-existing table migration in `AnalyticsStore::ensure_git_evidence_schema` queries:
+--   SELECT is_nullable FROM information_schema.columns
+--   WHERE table_name = 'git_evidence_coverage' AND column_name = '<col>';
+-- For each of `unparsed_compound_git_calls` and `cat_file_unconfirmed`:
+-- - If absent (`None`), attempts:
+ALTER TABLE git_evidence_coverage ADD COLUMN unparsed_compound_git_calls BIGINT NOT NULL DEFAULT 0;
+--   and if that statement fails, falls back to:
+ALTER TABLE git_evidence_coverage ADD COLUMN unparsed_compound_git_calls BIGINT DEFAULT 0;
+UPDATE git_evidence_coverage SET unparsed_compound_git_calls = 0 WHERE unparsed_compound_git_calls IS NULL;
+ALTER TABLE git_evidence_coverage ALTER COLUMN unparsed_compound_git_calls SET NOT NULL;
+-- - If present and nullable (`Some("YES")`), runs the `UPDATE ... IS NULL` + `SET NOT NULL` statements
+--   (and identically for `cat_file_unconfirmed`).
+```
+
+- **Grain & Per-Source Storage (`S7`):**
+  - `git_evidence_facts`: One row per `(source_id, commit_sealed)` (`source_key = "{source_id}:git:{commit_sealed}"`), written exclusively inside `AnalyticsStore::commit_ingest_batch` (`IngestBatchStage::AfterGitEvidence`). Re-ingesting or rewriting one source deletes only prior generations of that `source_id` and never deletes or rewrites another source's evidence; rows are never merged across sources at write time.
+  - `git_evidence_coverage`: One row per `(source_id, generation)`, recording per-source observation and missingness counters for the latest generation:
+    - **Per-unique-SHA counters** (counted once per unique canonical commit SHA observed in the source generation): `observed`, `missing_parents`, `ambiguous`, `unmatched`, and `default_branch_not_observed`.
+    - **Per-occurrence counters** (counted on every rejected occurrence): `unresolved_abbreviated` (abbreviated commit SHAs of length `7..=39` lowercase hex), `unverified_object_format` (64-hex digests observed without `git rev-parse --show-object-format` $\to$ `sha256` recorded in the same session and record `cwd`), `unparsed_compound_git_calls` (any rejected git-looking command, matching `"git"`/`"git.exe"` and `GIT_*=` case-insensitively for counting only, never for acceptance), and `cat_file_unconfirmed` (commit-shaped `git cat-file -p <FULL-SHA>` outputs rejected because `<FULL-SHA>` was not already observed as a commit in the same source at an earlier or the same record position).
+- **Exact-Match Command Templates, Character Safety & Argv Rules (`S1`):**
+  - **Character Safety (`is_allowed_git_command_char`):** Before template matching, any command exceeding `MAX_GIT_COMMAND_BYTES = 16384` or containing any character outside `[A-Za-z0-9 =%_.:/'"-]` (no `$`, `\`, backtick, `;`, `|`, `&`, `<`, `>`, `(`, `)`, newline, or tab) is rejected. Any rejected git-looking command (matched case-insensitively on `"git"`/`"git.exe"` and `GIT_*=` for counting only; acceptance requires exact lowercase `"git"`) increments `git_evidence_coverage.unparsed_compound_git_calls`.
+  - **Accepted Command String Templates (`classify_single_git_command`):** After trimming outer ASCII whitespace, the **whole** command string must be an exact match for one of these templates (`N = 1..=1000` in decimal digits with no leading zero; `Q` = a single `'` or double `"` quote, the same on both sides; no shell tokenizer, no string wrapper unwrapping, and no `cd` handling):
+    - `git rev-parse HEAD` $\to$ the commit SHA (`HEAD`).
+    - `git rev-parse --show-object-format` $\to$ the object format (`sha1` or `sha256`) for that session and the record `cwd`.
+    - `git log -1 --format=%H` | `git log -n N --format=%H` | `git log --max-count=N --format=%H` (and `--pretty=format:%H` equivalents) $\to$ commits (`HEAD` history, no revision argument, no file path).
+    - `git log -1 --format=Q%H %PQ` | `git log -n N --format=Q%H %PQ` | `git log --max-count=N --format=Q%H %PQ` (and `--pretty=format:Q%H %PQ` equivalents) $\to$ commits plus parents (no revision argument, no file path, so no history simplification).
+    - `git show -s --format=%H HEAD` | `git show -s --format=Q%H %PQ HEAD` (and `--no-patch` instead of `-s`, plus `--pretty=format:` equivalents) $\to$ `HEAD` commit (and parents).
+    - `git cat-file -p <FULL-SHA>` $\to$ parents bound to `<FULL-SHA>` (canonical 40-hex or 64-hex) **only** when `<FULL-SHA>` has **already been observed as a commit in the same source** (via the `git rev-parse HEAD`, `git log`, or `git show` templates above) at an earlier or the same record position **and** the output's first line is `tree <hex>` of the exact same hex length, followed only by `parent <hex>` lines of the same length (`0..=16`) and then the `author ` and `committer ` header lines; if `<FULL-SHA>` was not already observed as a commit in the same source, the `cat-file` output contributes nothing and increments `git_evidence_coverage.cat_file_unconfirmed` (preventing a blob crafted to look like a commit header from forging a commit or merge).
+    - `git commit ...`: any character-safe command string starting with `git commit ` whose output's first line matches `[<branch> <abbrev>] ...` $\to$ counted in `unresolved_abbreviated` only (emits no evidence row).
+  - **Argv Arrays (`classify_git_argv`, Codex):**
+    - Accepts **only** an `argv` array whose elements are the exact unquoted tokens of one of the templates above (e.g. `["git", "log", "-1", "--format=%H %P"]`; literal quotes inside `argv` format elements such as `"--format='%H %P'"` are rejected), compared element by element after character-safety validation (never joined with spaces).
+    - A 3-element shell wrapper `argv` `["bash"|"sh"|"zsh", "-c"|"-lc", CMD]` or `["pwsh"|"powershell", "-Command"|"-c", CMD]` is accepted **only** if `CMD` alone passes the exact command-string rules above. No other wrappers and no `cmd /c`.
+  - **Record `cwd` Only:** Only the record's own `cwd` field is used (no `cd` handling, no tool-input `cwd` override, and no session-wide `cwd` fallback). Evidence that requires a working directory (`git rev-parse --show-object-format` binding and `sha256` commit verification) requires the record's `cwd` field to be present.
+  - **Strict Output Line Matching & Hostile-Input Bounds:** Output lines must match the expected shape **exactly** with **no leading whitespace** (only trailing `\r`/`\n` is stripped). Any non-conforming line in the output of `git rev-parse HEAD`, `git log`, or `git show` causes the **entire** tool output to contribute nothing. Shell tool detection (`dendro_core::is_shell_execution_tool_name`) uses an explicit allow-list; unknown or absent tool names are ignored. Tool results are matched to calls strictly by `call_id` in a bounded LRU (`MAX_PENDING_CALLS_PER_SOURCE = 512`, `MAX_OBSERVED_COMMITS_PER_SOURCE = 4096`, `MAX_PARENTS_PER_COMMIT = 16`, `MAX_GIT_COMMAND_BYTES = 16384`, `MAX_GIT_OUTPUT_BYTES = 65536`, `MAX_GIT_LINES_PER_RECORD = 512`). Non-zero exit codes / `is_error = true` tool results are ignored.
+- **Object-Format Verification & Parent Length Consistency (`S2`):**
+  - `40`-character lowercase hex is accepted as SHA-1 unless `git rev-parse --show-object-format` = `sha256` was recorded for the same session and record `cwd`.
+  - `64`-character lowercase hex is accepted **only** when `git rev-parse --show-object-format` = `sha256` was recorded for that same session and record `cwd` (requiring the record `cwd` to be present); otherwise it is counted in `git_evidence_coverage.unverified_object_format` and ignored.
+  - Within a single commit observation, every parent SHA length must equal the commit SHA length; otherwise all parents for that observation are dropped (`merge_status = 'not_observed'`, `is_merge = NULL`, `merge_missing_reason = 'mixed_parent_object_format'`).
+- **Default Branch Status in the MVP & `EN6b` Limitation (`S3`):**
+  - In the MVP, default-branch membership is not derivable from session records (there is no branch or checkout state tracking): `default_branch_status` is **always** `'not_observed'` (`on_default_branch = NULL`; only `'not_observed'` is producible and accepted by storage validation), using a status-only representation consistent with the `fact-export-v1` contract's fields (which carry no default-branch reason field), and `git_evidence_coverage.default_branch_not_observed` is incremented for every observed commit.
+  - **Downstream `EN6b` Limitation:** Downstream `EN6b` (the Enterprise merged-PR proxy) must treat the default branch as unknown (`default_branch_status = 'not_observed'` $\to$ wire `'unknown'`, `on_default_branch = NULL`).
+- **Merge Status, Intra/Cross-Source Parent Conflicts & Shallow-Clone Note (`S4`, `R5`):**
+  - `merge_status = 'observed'` only when an allow-listed parent command (`git log` or `git show -s`/`--no-patch` with `%H %P`, or `git cat-file -p <FULL-SHA>` for a commit already observed in the same source) records the commit's parents in full canonical form of matching object-format length (at most `MAX_PARENTS_PER_COMMIT = 16`), without conflict. When `merge_status = 'observed'`, `is_merge` is `TRUE` if `len(parents) > 1` and `FALSE` if `len(parents) <= 1`.
+  - **Shallow-Clone Limitation:** At a shallow-clone graft boundary (`.git/shallow` / `--depth`), `git cat-file -p <FULL-SHA>` reads the raw commit object and prints its real `parent <hex>` header lines, whereas `git log` / `git show` with `%P` respects the shallow graft and prints no parents (`0` parents). Consequently, running **both** `git log`/`git show` (`%H %P`) and `git cat-file -p <FULL-SHA>` for a shallow-boundary commit in one source (or across sources) yields `merge_status = 'not_observed'` with `merge_missing_reason = 'conflicting_parents'` (`is_merge = NULL`, safe), while running `git log` / `git show` (`%H %P`) alone may record `is_merge = FALSE` (`0` parents) at a shallow boundary because shallow boundaries cannot be detected from `log`/`show` session records alone.
+  - Otherwise, `merge_status = 'not_observed'`, `is_merge = NULL`, `parent_sealed = '[]'`, `parent_hmacs = '[]'`, `git_evidence_coverage.missing_parents` is incremented, and `merge_missing_reason` is one of:
+    - `'parents_not_recorded'` (`MERGE_REASON_PARENTS_NOT_RECORDED`): commit was observed only without parent hashes (`git rev-parse HEAD` or `git log`/`git show` with `%H`).
+    - `'abbreviated_parents'` (`MERGE_REASON_ABBREVIATED_PARENTS`): parent token was an abbreviated hex SHA (`7..=39` chars).
+    - `'mixed_parent_object_format'` (`MERGE_REASON_MIXED_PARENT_OBJECT_FORMAT`): a parent SHA's hex length (`40` vs `64`) differed from the commit SHA's hex length.
+    - `'conflicting_parents'` (`MERGE_REASON_CONFLICTING_PARENTS`): conflicting parent lists were observed for the same commit **within a single source** (`S4`, never first-wins) or **across sources** (`R5`).
+- **Historical `observed_at` Timestamp (`observed_at`, `observed_at_status`):**
+  - `observed_at` is the historical record timestamp when the commit was first observed (`observed_at_status = 'observed'`), or `NULL` with `observed_at_status = 'not_observable'` when the record lacks a valid timestamp. Current wall-clock time (`now()`) and current repository `HEAD` are never substituted.
+- **Cross-Source Read Derivation, Coherent Single-Row Selection & Exportability (`S5`, `R5`):**
+  - Each source stores its own local row (`AnalyticsStore::load_git_evidence_by_source()`).
+  - `AnalyticsStore::load_git_evidence()` / `AnalyticsStore::load_git_evidence_with_config()` (via `dendro_core::resolve_git_evidence_across_sources`, `resolve_git_evidence_across_sources_with_config`, and `resolve_git_evidence_across_sources_with_key_id`) deterministically derives one cross-source row per `commit_sealed` at read time:
+    - **Session attribution (`session_match_status`, `native_session`):**
+      - `'matched'`: Commit has **exactly one** distinct non-empty `native_session` across all ingested sources (and no source observed an intra-source session ambiguity). `"matched"` holds **if and only if** `native_session` is non-null; when multiple sessions exist, the reader never picks one.
+      - `'ambiguous'`: Commit is observed in more than one distinct session across sources (or within a source / in a file with `header_conflict = TRUE`). `native_session` is `NULL`.
+      - `'unmatched'` / `'unknown'`: Commit is observed only in records without a harness-minted session. `native_session` is `NULL`.
+    - **Parent consistency & single-row export coherence (`S4`, `R5`):**
+      - If any source recorded `merge_missing_reason = 'conflicting_parents'` or two or more sources report `merge_status = 'observed'` for the same `commit_sealed` with **different** `parent_sealed` lists, the resolved row sets `merge_status = 'not_observed'`, `is_merge = NULL`, `merge_missing_reason = 'conflicting_parents'`, `parent_sealed = []`, and `parent_hmacs = []`.
+      - Exported fields (`export_status`, `pseudonym_key_id`, `commit_hmac`, `parent_hmacs`, `merge_status`, `is_merge`, `merge_missing_reason`, `parent_sealed`) are derived from **one coherent source row** — never by combining `parent_sealed` from one source row with `commit_hmac` or `parent_hmacs` from another.
+    - **Strict `Ready` Exportability Gate (`S5`):**
+      - A row is `'exportable'` **only** when the current `FactExportConfig` is `FactExportKeyState::Ready` **and** the row's `pseudonym_key_id` equals the configured `pseudonym_key_id` (with a valid 64-hex `commit_hmac` and matching `parent_hmacs` length).
+      - There is **no** fallback to a bare key-ID environment variable when `FactExportConfig` is not `Ready`; when no valid key is configured (`Unconfigured`, `InvalidKeyMaterial`, `InvalidKeyId`, or `ForbiddenOrgKeyPresent`), nothing is exportable (`export_status = 'non_exportable'`, `pseudonym_key_id = NULL`, `commit_hmac = NULL`, `parent_hmacs = []`).
+- **Local-Only Persistence & Downstream `D4b` Handoff:**
+  - Raw commit SHAs, branch names, working directories, and commit messages are **never** persisted to DuckDB. `commit_sealed` and `parent_sealed` always seal canonical SHAs with `hmac_domain(tool_key, "git_commit", canonical_sha)` (`commit:<64-hex>`).
+  - **D4b handoff.** D4c retains a local, tool-key HMAC session pseudonym for matched rows. Without a local tool key it withholds the session identity. The export session key requires the original session identity and a provisioned logical source ID. D4b must derive that key while the original identity is available through opted-in ingestion or authorized replay, then verify the join to the exported session dimension. See [fact export key configuration](link-id-config.md#4-fact-export-v1-pseudonym-key-configuration-mtn-21--d4c--d4b).
 
 ---
 

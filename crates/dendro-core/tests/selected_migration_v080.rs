@@ -54,7 +54,8 @@ impl Fixture {
                 conn.execute_batch(
                     "DROP TABLE message_facts; DROP TABLE process_samples;
                      DROP TABLE process_identities; DROP TABLE session_edges;
-                     DROP TABLE security_facts; CHECKPOINT;",
+                     DROP TABLE security_facts; DROP TABLE git_evidence_facts;
+                     DROP TABLE git_evidence_coverage; CHECKPOINT;",
                 )
                 .unwrap();
             }
@@ -595,6 +596,47 @@ fn selected_security_facts_publish_on_a_main_era_schema3_source() {
 }
 
 #[test]
+fn git_evidence_coverage_survives_selected_publication_and_is_retained_on_rollback() {
+    use dendro_core::{AnalyticsStore, GitEvidenceCoverage, IngestBatch};
+
+    let fixture = Fixture::build_main_style();
+    let selected = binding::migrate_logical_db(&fixture.db, &fixture.choice()).unwrap();
+    let updated = binding::mutate_selected(&selected, |staged, _| {
+        let store = AnalyticsStore::open_staged(staged)?;
+        let mut batch = IngestBatch::new("src-git", "codex", "fixture", 1, 16, "synthetic");
+        let coverage = GitEvidenceCoverage {
+            unresolved_abbreviated: 1,
+            ..Default::default()
+        };
+        batch.git_coverage = Some(&coverage);
+        store.commit_ingest_batch(&batch)?;
+        store.checkpoint()
+    })
+    .unwrap();
+    drop(updated);
+    drop(selected);
+    let reopened = reopen(&fixture);
+    assert_eq!(table_count(&reopened.database, "git_evidence_coverage"), 1);
+    let selected_hash = m::sha256_file(&reopened.database).unwrap();
+    drop(reopened);
+
+    let (restored, loss) =
+        binding::rollback_logical_db(&fixture.db, &fixture.choice(), false).unwrap();
+    assert_eq!(m::sha256_file(&restored.database).unwrap(), fixture.db_hash);
+    assert_eq!(m::sha256_file(&restored.key).unwrap(), fixture.key_hash);
+    assert_eq!(
+        m::sha256_file(&loss.failed_schema4_path).unwrap(),
+        selected_hash
+    );
+    assert_eq!(
+        table_count(&loss.failed_schema4_path, "git_evidence_coverage"),
+        1
+    );
+    assert!(loss.unresolved_loss && !loss.full_continuity_claim);
+    fixture.assert_unchanged();
+}
+
+#[test]
 fn schema4_validator_refuses_a_malformed_security_facts_table() {
     let fixture = Fixture::build_main_style();
     let selected = binding::migrate_logical_db(&fixture.db, &fixture.choice()).unwrap();
@@ -707,6 +749,8 @@ fn schema4_validator_rejects_label_columns_key_and_unknown_tables() {
         "DROP VIEW legacy_usage_facts; ALTER TABLE usage_facts ALTER COLUMN output_tokens SET DATA TYPE VARCHAR; CREATE VIEW legacy_usage_facts AS SELECT * FROM usage_facts;",
         "UPDATE dendro_migration_operation SET source_sidecar_sha256='invented';",
         "CREATE TABLE unreviewed_extension (value INTEGER);",
+        "CREATE TABLE git_evidence_facts (source_key VARCHAR PRIMARY KEY, body VARCHAR);",
+        "CREATE TABLE git_evidence_coverage (source_id VARCHAR, observed VARCHAR);",
     ].iter().enumerate() {
         let copy = fixture.root.path().join(format!("tampered-{index}.duckdb"));
         std::fs::copy(&selected.database, &copy).unwrap();
