@@ -537,15 +537,14 @@ impl FactExportConfig {
         let key = self.key.as_ref()?;
         let source_hmac = derive_export_source_id(key, logical_source_id);
         let canonical = CanonicalHarness::from_alias(raw_harness)?;
-        let trimmed_session = raw_native_session.trim();
-        if trimmed_session.is_empty() {
+        if raw_native_session.trim().is_empty() {
             return None;
         }
         Some(derive_export_session_key(
             key,
             &source_hmac,
             canonical.as_str(),
-            trimmed_session,
+            raw_native_session,
         ))
     }
 
@@ -2257,6 +2256,15 @@ mod tests {
             sess_a,
             "a611d713964de4e128bb2c164ae859a338454881afd7ce079a2afb34d562169d"
         );
+        let exact_session = " codex-a ";
+        let padded_session = cfg
+            .derive_session_key("fixture-source-a", "codex", exact_session)
+            .unwrap();
+        assert_eq!(
+            padded_session,
+            derive_export_session_key(cfg.key().unwrap(), &source_hmac, "codex", exact_session),
+        );
+        assert_ne!(padded_session, sess_a);
 
         let commit_a = cfg.derive_commit_hmac(&"a".repeat(40)).unwrap();
         let parent_b = cfg.derive_commit_hmac(&"b".repeat(40)).unwrap();

@@ -1646,9 +1646,12 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
         .and_then(|result| result.get("tool_use_id").or_else(|| result.get("id")))
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
-    let top_error = top_result
-        .and_then(|result| result.get("is_error").or_else(|| result.get("interrupted")))
-        .and_then(Value::as_bool);
+    let top_error = top_result.and_then(|result| {
+        ["is_error", "interrupted"]
+            .into_iter()
+            .filter_map(|field| result.get(field).and_then(Value::as_bool))
+            .max()
+    });
     let mut top_text = top_result.and_then(extract_json_output_text);
     let mut deferred_cat_file_outputs: Vec<DeferredCatFileOutput<'_>> = Vec::new();
     if let Some(content) = value.pointer("/message/content").and_then(Value::as_array) {
@@ -1714,7 +1717,7 @@ fn observe_claude_git_evidence(value: &Value, scanner: &mut dendro_core::GitEvid
                     } else {
                         block_text
                     };
-                    let is_err = is_err.or(if same_call { top_error } else { None });
+                    let is_err = is_err.max(if same_call { top_error } else { None });
                     if let Some(text) = out_text {
                         if scanner.is_pending_cat_file(id, None) {
                             deferred_cat_file_outputs.push(DeferredCatFileOutput {
@@ -3832,6 +3835,35 @@ mod tests {
         ingest_jsonl_with_key(&store, "fixture", "codex", &path, Some(key)).unwrap();
         assert_eq!(store.load_git_evidence().unwrap(), first);
         assert_eq!(store.total_git_evidence_coverage().unwrap(), first_coverage);
+    }
+
+    #[test]
+    fn claude_interrupted_top_result_cannot_contribute_git_evidence() {
+        let commit = "a".repeat(40);
+        let mut scanner = dendro_core::GitEvidenceScanner::new();
+        let record = json!({
+            "sessionId": "synthetic",
+            "cwd": "/synthetic",
+            "message": {"content": [
+                {"type": "tool_use", "id": "rev", "name": "Bash",
+                 "input": {"command": "git rev-parse HEAD"}},
+                {"type": "tool_result", "tool_use_id": "rev",
+                 "content": commit, "is_error": false}
+            ]},
+            "toolUseResult": {"tool_use_id": "rev", "is_error": false, "interrupted": true}
+        });
+        observe_claude_git_evidence(&record, &mut scanner);
+        let (facts, coverage) = scanner.materialize(
+            "fixture",
+            1,
+            "claude",
+            false,
+            None,
+            &dendro_core::FactExportConfig::from_vars(&Default::default(), None),
+            str::to_string,
+        );
+        assert!(facts.is_empty());
+        assert_eq!(coverage.observed, 0);
     }
 
     #[test]
