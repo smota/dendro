@@ -2,21 +2,9 @@
 
 This archive preserves the ranked backlog and decisions through the Goal 10 council baseline.
 
-> **Live curated goals:** Active goal rankings now live in [the Backlog.md board](../backlog/tasks/). The board uses `DGOAL-*` IDs and [local configuration](../backlog/config.yml). GitHub tracks issues and pull requests. [ADRs](adr/) record architecture decisions.
->
-> Run these commands from the repository root. Add `--offline` to the install command when the pnpm store already contains the pinned packages.
->
-> ```sh
-> pnpm --dir tools/backlog install --frozen-lockfile --ignore-scripts
-> node tools/backlog/node_modules/backlog.md/cli.js task list --plain
-> node tools/backlog/node_modules/backlog.md/cli.js task list --ready --plain
-> node tools/backlog/node_modules/backlog.md/cli.js doctor
-> node scripts/validate-backlog.mjs
-> ```
+> **Live curated goals:** Active goal rankings now live in the private `smota/backlogs` repository, at `projects/dendro/backlog` (prefix `DGOAL`). Open the board with `uv run ~/home/scripts/station-tools.py backlog dendro`; the backlog writer commits board changes there, never through a branch here. GitHub tracks issues and pull requests. [ADRs](adr/) record architecture decisions.
 >
 > `--ready` reports the dependency graph only. Review each goal's admission requirements before work starts. D4b still requires the S1 export rule and independent security acceptance.
->
-> Use one writer per goal and allocate goal IDs serially. After an edit, run the validator to check local references and the archive link. Link GitHub issues and pull requests in the goal's `references` field. Keep their history in GitHub.
 
 **Historical sync date.** 2026-11-02. The archive reflects the v0.10.0 release preparation and the Goal 10 council baseline.
 
