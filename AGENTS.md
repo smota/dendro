@@ -345,11 +345,6 @@ were handed and what counts as done. If you are setting up a world pack for your
 
 <!-- END OpenRig MANAGED BLOCK: openrig-onboarding-02.md -->
 
+## Backlog
 
-
-
-
-
-
-
-
+This repository keeps code only. Its task board lives in the private `smota/backlogs` repository, at `projects/dendro/backlog` (prefix `DGOAL`). Open it with `uv run ~/home/scripts/station-tools.py backlog dendro`. Board changes are committed there by the backlog writer, never through a branch here.
